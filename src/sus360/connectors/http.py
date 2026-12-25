@@ -15,10 +15,12 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class HttpClient:
     def __init__(self, allowed_hosts: set[str], *, timeout: float = 10,
                  attempts: int = 3, max_bytes: int = 8 * 1024 * 1024,
+                 accepted_media_types: frozenset[str] = frozenset({"application/json"}),
                  opener=None, sleep: Callable[[float], None] = time.sleep):
-        if not allowed_hosts or timeout <= 0 or not 1 <= attempts <= 5 or max_bytes <= 0:
+        if not allowed_hosts or not accepted_media_types or timeout <= 0 or not 1 <= attempts <= 5 or max_bytes <= 0:
             raise ValueError("invalid HTTP settings")
         self.allowed_hosts = frozenset(allowed_hosts)
+        self.accepted_media_types = frozenset(accepted_media_types)
         self.timeout, self.attempts, self.max_bytes = timeout, attempts, max_bytes
         self.opener = opener or urllib.request.build_opener(NoRedirect())
         self.sleep = sleep
@@ -34,7 +36,7 @@ class HttpClient:
                 or parsed.fragment):
             raise ConnectorError("URL_POLICY")
         req = urllib.request.Request(resource.url, headers={
-            "Accept": "application/json", "Accept-Encoding": "identity",
+            "Accept": ", ".join(sorted(self.accepted_media_types)), "Accept-Encoding": "identity",
             "User-Agent": "360SUS-local-pilot/0.1",
         })
         last_code = "NETWORK_ERROR"
@@ -47,7 +49,7 @@ class HttpClient:
                     if response.status != 200:
                         raise ConnectorError("UNEXPECTED_HTTP_STATUS")
                     content_type = response.headers.get("Content-Type", "")
-                    if content_type.split(";", 1)[0].strip().lower() != "application/json":
+                    if content_type.split(";", 1)[0].strip().lower() not in self.accepted_media_types:
                         raise ConnectorError("UNEXPECTED_CONTENT_TYPE")
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise ConnectorError("UNEXPECTED_ENCODING")

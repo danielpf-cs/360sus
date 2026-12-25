@@ -48,3 +48,14 @@ sus360-ingest ibge --years 2022 2023 2024 2025
 A CLI consulta SIDRA e Localidades, valida formato e grão do piloto e mantém os bytes originais e manifestos em `.local/bronze/snapshots/`, com recibos independentes em `.local/bronze/runs/`. Repetir a coleta de bytes idênticos registra `known_content` sem criar snapshot duplicado. Mudanças geram novo hash. Uma falha preserva os snapshots existentes; sucesso HTTP e aquisição não significam cobertura, homologação ou publicação. A pasta privada está no gitignore.
 
 Mais detalhes: [M1.1 — Conector IBGE](docs/ingestion-ibge.md). As etapas Silver/Gold e a automação Dagster ainda são futuras.
+
+## M1.2 — Ingestão CNES (leitos)
+
+```bash
+pip install -e '.[test]'
+sus360-ingest cnes --years 2024
+```
+
+O conector baixa o ZIP anual para a Bronze local. Valida a estrutura do arquivo, os limites de tamanho, CRC e cabeçalhos dos 12 membros. Valida chaves e contagens dos registros de dezembro de GO/MG, sem extrair caminhos do ZIP. O resultado é um candidato de aquisição, não indicador homologado. A pasta privada .local/bronze continua ignorada pelo Git. O arquivo de estabelecimentos e os demais anos não fazem parte deste piloto.
+
+Veja [M1.2 — Conector CNES](docs/ingestion-cnes.md).

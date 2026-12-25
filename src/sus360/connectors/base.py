@@ -22,6 +22,8 @@ class Download:
     last_modified: str | None = None
     record_count: int | None = None
     data_status: str = "unchecked"
+    payload_format: str = "json"
+    validation_details: dict[str, str | int] | None = None
 
 class ConnectorError(RuntimeError):
     """Safe, non-content-bearing ingestion failure."""

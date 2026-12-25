@@ -50,12 +50,15 @@ class BronzeStore:
         sha = digest(download.body)
         relative = Path(safe_component(r.source_id), safe_component(r.partition), sha)
         folder = self.root / "snapshots" / relative
-        immutable_write(folder / "payload.json", download.body)
+        payload_name = {"json": "payload.json", "zip": "payload.zip"}.get(download.payload_format)
+        if payload_name is None:
+            raise ConnectorError("UNSUPPORTED_PAYLOAD_FORMAT")
+        immutable_write(folder / payload_name, download.body)
         # Capture-time headers go in run receipts, not in the deterministic
         # content manifest. A later collection can have the same content.
         manifest = {"schema_version": "bronze-v1", "source_id": r.source_id,
                     "partition": r.partition, "url": r.url, "sha256": sha,
-                    "bytes": len(download.body), "payload": "payload.json",
+                    "bytes": len(download.body), "payload": payload_name,
                     "publication_status": "not_approved"}
         created = immutable_write(folder / "manifest.json", json_bytes(manifest))
         return {"source_id": r.source_id, "partition": r.partition, "url": r.url,
@@ -63,6 +66,7 @@ class BronzeStore:
                 "etag": download.etag, "last_modified": download.last_modified,
                 "content_type": download.content_type,
                 "record_count": download.record_count, "data_status": download.data_status,
+                "validation_details": download.validation_details,
                 "outcome": "new_snapshot" if created else "known_content",
                 "snapshot": str(relative)}
 
