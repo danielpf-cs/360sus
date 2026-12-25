@@ -1,2 +1,61 @@
-# 360sus
-Agentic AI platform for Brazilian public health data analytics.
+# 360SUS
+
+Projeto independente de portfólio de inteligência sobre dados públicos do SUS. Primeira entrega: pipeline de candidatos experimentais do recorte IBGE + CNES 2024.
+
+## Executar localmente
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e '.[test]'
+python -m unittest discover -s tests -v
+```
+
+Para usar os arquivos minimizados do Data Discovery (não incluídos no repositório, por condições de reutilização ainda pendentes):
+
+```bash
+sus360 --population /caminho/pop_amostra.csv --beds /caminho/leitos_amostra_linhas.csv
+```
+
+O comando gera um JSON privado/content-addressed em `.local/candidates`. Consulte-o localmente. Ele não publica um release; os resultados são experimentais, não reconciliados contra fonte independente. Não commitar os dados nem os candidatos.
+
+```bash
+uvicorn sus360.api:app --host 127.0.0.1 --port 8000
+```
+
+`GET /v1/releases` informa que não há releases aprovados; `GET /health/ready` retorna 503 de propósito. Nenhum dado candidato é servido. Swagger local em /docs. O contrato projetado de 14 operações está em docs/openapi-v0.1.json; somente duas rotas de fundação implementadas neste marco.
+
+## Documentação
+
+- [System Design](docs/system-design-v0.1.md)
+- [Modelo de dados](docs/data-modeling-v0.1.md)
+- [API Design](docs/api-design-v0.1.md)
+- [OpenAPI planejado](docs/openapi-v0.1.json)
+
+A stack alvo (Polars, DuckDB, dbt, Dagster, PostgreSQL/PostGIS, Next.js) será incorporada por marcos. A primeira etapa utiliza Python stdlib para validar dados e FastAPI para o contrato inicial; nenhum serviço pago contratado.
+
+## M1.1 — Ingestão IBGE (Bronze)
+
+```bash
+# Após atualizar a branch, reinstale o pacote editável.
+pip install -e '.[test]'
+# Primeiro recorte: população de 2024 de Goiânia/Uberlândia, localidades GO/MG
+sus360-ingest ibge --years 2024
+# Histórico experimental (2023 pode retornar cabeçalho sem observações)
+sus360-ingest ibge --years 2022 2023 2024 2025
+```
+
+A CLI consulta SIDRA e Localidades, valida formato e grão do piloto e mantém os bytes originais e manifestos em `.local/bronze/snapshots/`, com recibos independentes em `.local/bronze/runs/`. Repetir a coleta de bytes idênticos registra `known_content` sem criar snapshot duplicado. Mudanças geram novo hash. Uma falha preserva os snapshots existentes; sucesso HTTP e aquisição não significam cobertura, homologação ou publicação. A pasta privada está no gitignore.
+
+Mais detalhes: [M1.1 — Conector IBGE](docs/ingestion-ibge.md). As etapas Silver/Gold e a automação Dagster ainda são futuras.
+
+## M1.2 — Ingestão CNES (leitos)
+
+```bash
+pip install -e '.[test]'
+sus360-ingest cnes --years 2024
+```
+
+O conector baixa o ZIP anual para a Bronze local. Valida a estrutura do arquivo, os limites de tamanho, CRC e cabeçalhos dos 12 membros. Valida chaves e contagens dos registros de dezembro de GO/MG, sem extrair caminhos do ZIP. O resultado é um candidato de aquisição, não indicador homologado. A pasta privada .local/bronze continua ignorada pelo Git. O arquivo de estabelecimentos e os demais anos não fazem parte deste piloto.
+
+Veja [M1.2 — Conector CNES](docs/ingestion-cnes.md).
