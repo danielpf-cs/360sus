@@ -33,3 +33,18 @@ uvicorn sus360.api:app --host 127.0.0.1 --port 8000
 - [OpenAPI planejado](docs/openapi-v0.1.json)
 
 A stack alvo (Polars, DuckDB, dbt, Dagster, PostgreSQL/PostGIS, Next.js) será incorporada por marcos. A primeira etapa utiliza Python stdlib para validar dados e FastAPI para o contrato inicial; nenhum serviço pago contratado.
+
+## M1.1 — Ingestão IBGE (Bronze)
+
+```bash
+# Após atualizar a branch, reinstale o pacote editável.
+pip install -e '.[test]'
+# Primeiro recorte: população de 2024 de Goiânia/Uberlândia, localidades GO/MG
+sus360-ingest ibge --years 2024
+# Histórico experimental (2023 pode retornar cabeçalho sem observações)
+sus360-ingest ibge --years 2022 2023 2024 2025
+```
+
+A CLI consulta SIDRA e Localidades, valida formato e grão do piloto e mantém os bytes originais e manifestos em `.local/bronze/snapshots/`, com recibos independentes em `.local/bronze/runs/`. Repetir a coleta de bytes idênticos registra `known_content` sem criar snapshot duplicado. Mudanças geram novo hash. Uma falha preserva os snapshots existentes; sucesso HTTP e aquisição não significam cobertura, homologação ou publicação. A pasta privada está no gitignore.
+
+Mais detalhes: [M1.1 — Conector IBGE](docs/ingestion-ibge.md). As etapas Silver/Gold e a automação Dagster ainda são futuras.
