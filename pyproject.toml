@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sus360"
+version = "0.1.0"
+description = "360SUS local data-engineering pilot"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+
+[project.optional-dependencies]
+test = ["httpx>=0.27,<1"]
+
+[project.scripts]
+sus360 = "sus360.pipeline:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

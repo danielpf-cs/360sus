@@ -1,2 +1,35 @@
-# 360sus
-Agentic AI platform for Brazilian public health data analytics.
+# 360SUS
+
+Projeto independente de portfólio de inteligência sobre dados públicos do SUS. Primeira entrega: pipeline de candidatos experimentais do recorte IBGE + CNES 2024.
+
+## Executar localmente
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e '.[test]'
+python -m unittest discover -s tests -v
+```
+
+Para usar os arquivos minimizados do Data Discovery (não incluídos no repositório, por condições de reutilização ainda pendentes):
+
+```bash
+sus360 --population /caminho/pop_amostra.csv --beds /caminho/leitos_amostra_linhas.csv
+```
+
+O comando gera um JSON privado/content-addressed em `.local/candidates`. Consulte-o localmente. Ele não publica um release; os resultados são experimentais, não reconciliados contra fonte independente. Não commitar os dados nem os candidatos.
+
+```bash
+uvicorn sus360.api:app --host 127.0.0.1 --port 8000
+```
+
+`GET /v1/releases` informa que não há releases aprovados; `GET /health/ready` retorna 503 de propósito. Nenhum dado candidato é servido. Swagger local em /docs. O contrato projetado de 14 operações está em docs/openapi-v0.1.json; somente duas rotas de fundação implementadas neste marco.
+
+## Documentação
+
+- [System Design](docs/system-design-v0.1.md)
+- [Modelo de dados](docs/data-modeling-v0.1.md)
+- [API Design](docs/api-design-v0.1.md)
+- [OpenAPI planejado](docs/openapi-v0.1.json)
+
+A stack alvo (Polars, DuckDB, dbt, Dagster, PostgreSQL/PostGIS, Next.js) será incorporada por marcos. A primeira etapa utiliza Python stdlib para validar dados e FastAPI para o contrato inicial; nenhum serviço pago contratado.
