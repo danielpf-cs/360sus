@@ -1,0 +1,12 @@
+name: sus360_gold
+version: '0.1.0'
+config-version: 2
+profile: sus360_gold
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+models:
+  sus360_gold:
+    +materialized: view
+    marts:
+      +materialized: table

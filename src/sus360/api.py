@@ -1,20 +1,130 @@
-"""Minimal public API scaffold. Candidate files are deliberately inaccessible."""
-from uuid import uuid4
-from fastapi import FastAPI
+"""Read-only HTTP API for explicitly approved serving data."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from uuid import UUID
+
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="360SUS", version="0.1.0")
+from .database import DatabaseUnavailable, ReadPool
+from .exceptions import ApiProblem, problem_response
+from .repositories import ServingRepository
+from .schemas import Health, ObservationList, Problem, ReleaseDetail, ReleaseList
+from .services import ServingService
 
-@app.get("/health/ready")
-def readiness():
-    return JSONResponse(
-        status_code=503,
-        media_type="application/problem+json",
-        content={"type":"urn:360sus:problem:no-approved-release", "title":"No approved release",
-                 "status":503,"code":"NO_APPROVED_RELEASE","detail":"No public release exists yet.",
-                 "request_id":str(uuid4()),"retryable":False},
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    pool = ReadPool.from_environment()
+    app.state.service = ServingService(ServingRepository(pool))
+    try:
+        yield
+    finally:
+        pool.close()
+
+
+app = FastAPI(title="360SUS API", version="0.2.0", lifespan=lifespan)
+PROBLEM = lambda *codes: {code: {"model": Problem, "content": {"application/problem+json": {}}}
+                          for code in codes}
+
+
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+    spec = get_openapi(title=app.title, version=app.version, routes=app.routes)
+    for path in spec.get("paths", {}).values():
+        for operation in path.values():
+            if not isinstance(operation, dict):
+                continue
+            for code, response in operation.get("responses", {}).items():
+                content = response.get("content", {})
+                if code.isdigit() and int(code) >= 400:
+                    response["content"] = {"application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/Problem"}}}
+    app.openapi_schema = spec
+    return spec
+
+
+app.openapi = custom_openapi
+
+
+@app.exception_handler(ApiProblem)
+async def handle_problem(_: Request, exc: ApiProblem):
+    return problem_response(exc)
+
+
+@app.exception_handler(DatabaseUnavailable)
+async def handle_database(_: Request, exc: DatabaseUnavailable):
+    return problem_response(ApiProblem(503, "DATABASE_UNAVAILABLE", "Service unavailable",
+                                       "Serving data is temporarily unavailable.", True))
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation(_: Request, exc: RequestValidationError):
+    errors = [{"field": ".".join(str(part) for part in item["loc"] if part != "query"),
+               "message": "Invalid value."} for item in exc.errors()]
+    from uuid import uuid4
+    return JSONResponse(status_code=422, media_type="application/problem+json", content={
+        "type": "urn:360sus:problem:validation_error", "title": "Invalid request", "status": 422,
+        "code": "VALIDATION_ERROR", "detail": "One or more request parameters are invalid.",
+        "request_id": str(uuid4()), "retryable": False, "errors": errors,
+    })
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected(_: Request, exc: Exception):
+    return problem_response(ApiProblem(500, "INTERNAL_ERROR", "Internal server error",
+                                       "The request could not be completed.", False))
+
+
+def service(request: Request) -> ServingService:
+    return request.app.state.service
+
+
+@app.get("/health/live")
+def liveness():
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", response_model=Health, responses=PROBLEM(503, 500))
+def readiness(request: Request):
+    return service(request).readiness()
+
+
+@app.get("/v1/releases", response_model=ReleaseList, responses=PROBLEM(503, 422, 500))
+def list_releases(request: Request, limit: int = Query(50, ge=1, le=200),
+                  cursor: str | None = Query(None, max_length=2048)):
+    return service(request).list_releases(limit, cursor)
+
+
+@app.get("/v1/releases/{release_id}", response_model=ReleaseDetail,
+         responses=PROBLEM(404, 503, 500))
+def get_release(request: Request, release_id: UUID):
+    return service(request).get_release(release_id)
+
+
+@app.get("/v1/observations", response_model=ObservationList,
+         responses=PROBLEM(404, 409, 422, 503, 500))
+def list_observations(
+    request: Request,
+    release_id: UUID,
+    territory_id: str = Query(..., pattern=r"^[A-Z0-9_-]{1,32}$"),
+    indicator_id: str = Query(..., pattern=r"^I(?:0[1-9]|10)$"),
+    year_from: int = Query(..., ge=1900, le=2100),
+    year_to: int = Query(..., ge=1900, le=2100),
+    method_version: str | None = Query(None, max_length=100),
+    category_code: str = Query("all", max_length=64),
+    territorial_role: str | None = Query(None, pattern=r"^(resident|service_location|declaring_entity|neutral)$"),
+    period_kind: str = Query("year", pattern=r"^year$"),
+    limit: int = Query(50, ge=1, le=200),
+    cursor: str | None = Query(None, max_length=2048),
+):
+    return service(request).list_observations(
+        release_id=release_id, territory_id=territory_id, indicator_id=indicator_id,
+        year_from=year_from, year_to=year_to, method_version=method_version,
+        category_code=category_code, territorial_role=territorial_role,
+        period_kind=period_kind, limit=limit, cursor=cursor,
     )
-
-@app.get("/v1/releases")
-def releases():
-    return {"current_release_id":None,"data":[],"page":{"next_cursor":None,"limit":50}}

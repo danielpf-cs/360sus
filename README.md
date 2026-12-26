@@ -7,8 +7,8 @@ Projeto independente de portfólio de inteligência sobre dados públicos do SUS
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e '.[test]'
-python -m unittest discover -s tests -v
+pip install -e '.[test,gold,orchestration]'
+python -m unittest discover -s tests -b
 ```
 
 Para usar os arquivos minimizados do Data Discovery (não incluídos no repositório, por condições de reutilização ainda pendentes):
@@ -23,7 +23,39 @@ O comando gera um JSON privado/content-addressed em `.local/candidates`. Consult
 uvicorn sus360.api:app --host 127.0.0.1 --port 8000
 ```
 
-`GET /v1/releases` informa que não há releases aprovados; `GET /health/ready` retorna 503 de propósito. Nenhum dado candidato é servido. Swagger local em /docs. O contrato projetado de 14 operações está em docs/openapi-v0.1.json; somente duas rotas de fundação implementadas neste marco.
+### M2.2 — API REST
+
+Configure a API com uma conta de login que seja membro apenas da role `sus360_api_reader`. A conta precisa acessar o banco indicado; não use o proprietário nem a role do loader:
+
+```bash
+export SUS360_DATABASE_URL='postgresql://sus360_api_login:SENHA@127.0.0.1:5433/sus360'
+export SUS360_API_CURSOR_SECRET="$(openssl rand -hex 32)"
+uvicorn sus360.api:app --host 127.0.0.1 --port 8000
+```
+
+O pool aceita no máximo quatro conexões, força `SET ROLE sus360_api_reader`, abre transações somente leitura e aplica timeout padrão de 2 s para comandos, até 3 s esperando uma conexão livre e até 3 s na abertura de uma conexão nova. A espera por vaga e a abertura têm orçamentos separados. Ajustes: `SUS360_API_POOL_MAX`, `SUS360_API_CONNECT_TIMEOUT`, `SUS360_API_STATEMENT_TIMEOUT_MS` e `SUS360_API_POOL_ACQUIRE_TIMEOUT`. Configure o mesmo `SUS360_API_CURSOR_SECRET` em todos os processos para reutilizar cursores entre instâncias.
+
+Rotas implementadas: `GET /health/live`, `GET /health/ready`, `GET /v1/releases`, `GET /v1/releases/{release_id}` e `GET /v1/observations`. A API consulta somente views de `serving`; não tem acesso ao schema `internal_metadata`. Readiness responde 503 quando o banco está indisponível ou não há release aprovado. O fluxo atual ainda não criou release aprovado.
+
+O modelo M2.1 ainda não tem tabelas aprovadas de catálogo de territórios, definições de indicadores, fontes, geometrias ou cobertura. Observações são anuais, pois a tabela atual só persiste `year`. As rotas de territórios, indicadores, perfil, comparação, ranking, mapas, fontes e agente ficam documentadas como bloqueadas, sem respostas inventadas. Detalhes em [API M2.2](docs/api-runtime-m2.2.md). Swagger em `/docs`; o contrato planejado completo continua em `docs/openapi-v0.1.json`.
+
+Execute a suite com:
+
+```bash
+python -m unittest discover -s tests -b
+```
+
+Os testes PostgreSQL de integração só executam quando `SUS360_TEST_DSN` aponta para um banco descartável vazio. Usam release e observação sintéticos e removem os registros ao final; nunca aprovam dados reais.
+
+Benchmark contra uma API em execução:
+
+```bash
+python scripts/benchmark_api.py --requests 100 \
+  --release-id UUID_APROVADO --territory-id 5208707 --indicator-id I07 \
+  --year 2024 --data-volume 'descrever volume sintético usado'
+```
+
+O estado do benchmark e as limitações deste ambiente estão em `docs/api-runtime-m2.2.md`.
 
 ## Documentação
 
@@ -47,7 +79,7 @@ sus360-ingest ibge --years 2022 2023 2024 2025
 
 A CLI consulta SIDRA e Localidades, valida formato e grão do piloto e mantém os bytes originais e manifestos em `.local/bronze/snapshots/`, com recibos independentes em `.local/bronze/runs/`. Repetir a coleta de bytes idênticos registra `known_content` sem criar snapshot duplicado. Mudanças geram novo hash. Uma falha preserva os snapshots existentes; sucesso HTTP e aquisição não significam cobertura, homologação ou publicação. A pasta privada está no gitignore.
 
-Mais detalhes: [M1.1 — Conector IBGE](docs/ingestion-ibge.md). As etapas Silver/Gold e a automação Dagster ainda são futuras.
+Mais detalhes: [M1.1 — Conector IBGE](docs/ingestion-ibge.md). A Silver piloto está descrita abaixo; Gold e automação Dagster ainda são futuras.
 
 ## M1.2 — Ingestão CNES (leitos)
 
@@ -59,3 +91,66 @@ sus360-ingest cnes --years 2024
 O conector baixa o ZIP anual para a Bronze local. Valida a estrutura do arquivo, os limites de tamanho, CRC e cabeçalhos dos 12 membros. Valida chaves e contagens dos registros de dezembro de GO/MG, sem extrair caminhos do ZIP. O resultado é um candidato de aquisição, não indicador homologado. A pasta privada .local/bronze continua ignorada pelo Git. O arquivo de estabelecimentos e os demais anos não fazem parte deste piloto.
 
 Veja [M1.2 — Conector CNES](docs/ingestion-cnes.md).
+
+## M1.3 — Silver piloto (Parquet)
+
+Após coletar IBGE e CNES, execute:
+
+```bash
+pip install -e '.[test]'
+sus360-silver --latest
+```
+
+O comando seleciona explicitamente os últimos recibos bem-sucedidos com as partições mínimas exigidas (IBGE 2024 + localidades GO/MG; CNES 2024), verifica a integridade dos snapshots e materializa três tabelas Parquet privadas em `.local/silver/<bundle_id>/`. Polars tipa e junta os dados; DuckDB valida os arquivos persistidos. Para reproduzir uma seleção específica, use `--ibge-run UUID --cnes-run UUID` no lugar de `--latest`.
+
+A seleção não faz merge de anos entre recibos. Para incluir 2022–2025, colete esses quatro anos juntos. Ausência em 2023 é representada por NULL, não zero. Nenhum release público é criado. Veja [M1.3 — Silver piloto](docs/silver-pilot.md).
+
+## M1.4 — Gold piloto (dbt + DuckDB)
+
+```bash
+pip install -e '.[test,gold]'
+# Use o caminho emitido por sus360-silver --latest:
+sus360-gold --silver-bundle .local/silver/ID_DO_BUNDLE
+```
+
+O dbt materializa I01, I06 e I07 para Goiânia e Uberlândia em 2024. Os candidatos privados em `.local/gold/<bundle_id>/` incluem observações, linhagem e cobertura, sem promover release público. O comando executa os testes dbt antes da promoção atômica do diretório local; repetições verificam o bundle existente. Veja [M1.4 — Gold piloto](docs/gold-pilot.md).
+
+## M1.5 — Orquestração Dagster
+
+Instale **os extras juntos** (a resolução conjunta mantém dbt e Dagster compatíveis):
+
+```bash
+pip install -e '.[test,gold,orchestration]'
+python -m pip check
+python -m unittest discover -s tests -v
+sus360-batch --refresh
+```
+
+O refresh coleta o recorte fixo (IBGE 2022–2025, CNES 2024), passa os recibos da execução para Silver e depois o bundle exato para Gold. Para reprocessar sem rede use `sus360-batch --replay IBGE_RECEIPT CNES_RECEIPT`. Nenhuma etapa publica dados.
+
+Para abrir o painel local e inspecionar o histórico:
+
+```bash
+mkdir -p .local/dagster
+export DAGSTER_HOME="$PWD/.local/dagster"
+dagster dev -m sus360.orchestration -h 127.0.0.1 -p 3000
+```
+
+O job `pilot_batch` contém quatro assets. O schedule semanal, segunda às 03:00 (America/Sao_Paulo), vem **desativado** e só dispara enquanto o daemon está em funcionamento. Veja [M1.5 — Orquestração](docs/orchestration-pilot.md).
+
+## M2.1 — PostgreSQL/PostGIS (serving privado)
+
+A partir da raiz do repositório, com Docker e Docker Compose disponíveis:
+
+```bash
+pip install -e '.[test,gold,orchestration]'
+# Crie uma senha local e mantenha-a na sessão; não versione credenciais.
+export SUS360_POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+docker compose up -d --wait postgres
+export SUS360_DATABASE_URL="postgresql://postgres:${SUS360_POSTGRES_PASSWORD}@127.0.0.1:5433/sus360"
+sus360-serving migrate --postgis
+# Use o caminho exato emitido por sus360-gold ou sus360-batch:
+sus360-serving load --gold-bundle .local/gold/ID_DO_BUNDLE
+```
+
+A carga é transacional e privada; PostgreSQL armazena observações provisórias, evidências e cobertura, sem publicar release. A Role de leitura da API só acessa views de releases aprovados, ainda vazias. PostGIS prepara um catálogo espacial versionado, inicialmente vazio. A senha usada na criação inicial do volume precisa ser reutilizada em execuções futuras; não gere uma senha nova para um volume existente. Mais detalhes: [M2.1 — Serving](docs/serving-pilot.md).

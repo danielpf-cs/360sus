@@ -1,0 +1,28 @@
+version: 2
+models:
+  - name: observations
+    description: Private provisional 2024 observations, not approved releases.
+    columns:
+      - name: lineage_key
+        data_tests: [not_null, unique]
+      - name: value_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['missing', 'provisional']
+  - name: observation_lineage
+    columns:
+      - name: lineage_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('observations')
+                field: lineage_key
+      - name: source_sha256
+        data_tests: [not_null]
+  - name: coverage
+    columns:
+      - name: indicator_id
+        data_tests: [unique, not_null]

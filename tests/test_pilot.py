@@ -3,7 +3,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from fastapi.testclient import TestClient
 from sus360.api import app
 from sus360.pipeline import build, QualityError, BED_FIELDS, POP_FIELDS
 
@@ -97,7 +96,7 @@ class PilotTests(unittest.TestCase):
 
     def test_public_api_cannot_read_candidate(self):
         self.run_build()
-        client=TestClient(app)
-        self.assertEqual(client.get("/v1/releases").json()["data"],[])
-        self.assertEqual(client.get("/health/ready").status_code,503)
-        self.assertEqual(client.get("/v1/candidates").status_code,404)
+        paths=app.openapi()["paths"]
+        self.assertNotIn("/v1/candidates",paths)
+        self.assertNotIn("/v1/candidate-observations",paths)
+        self.assertIn("/v1/releases",paths)

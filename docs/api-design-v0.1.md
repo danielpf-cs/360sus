@@ -191,3 +191,7 @@ Validação neste entregável: arquivo OpenAPI JSON com 14 operações e 28 sche
 Pendências: status e licença das fontes, metodologia, 2023, geografia histórica, supressão e revisão de células pequenas, política de retenção e autenticação beta, limites após benchmark. Não há referência de provedor de IA definitiva. As escolhas de REST, decimal string, release obrigatório, cursor, limites e ferramentas são propostas para aprovação, não imposições irreversíveis.
 
 **Próxima entrega:** System Design v0.1 consolidado (arquitetura, decisões, modelo de dados, API, infraestrutura local, custos revisados para portfólio e plano de implementação). Depois iniciar a vertical slice.
+
+## 11. Estado de implementação M2.2
+
+O runtime implementa readiness, releases e consultas anuais de observações aprovadas usando a role de leitura e views públicas do schema `serving`. Operações que dependem de dimensões de território/indicador, fontes, cobertura ou geometria ainda não modeladas continuam planejadas e não são simuladas. Veja [API runtime M2.2](api-runtime-m2.2.md). Este documento e `openapi-v0.1.json` descrevem o contrato-alvo; `/openapi.json` descreve o runtime efetivamente disponível.
