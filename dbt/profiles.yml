@@ -1,0 +1,8 @@
+sus360_gold:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('SUS360_GOLD_DATABASE') }}"
+      schema: main
+      threads: 1

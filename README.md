@@ -72,3 +72,13 @@ sus360-silver --latest
 O comando seleciona explicitamente os últimos recibos bem-sucedidos com as partições mínimas exigidas (IBGE 2024 + localidades GO/MG; CNES 2024), verifica a integridade dos snapshots e materializa três tabelas Parquet privadas em `.local/silver/<bundle_id>/`. Polars tipa e junta os dados; DuckDB valida os arquivos persistidos. Para reproduzir uma seleção específica, use `--ibge-run UUID --cnes-run UUID` no lugar de `--latest`.
 
 A seleção não faz merge de anos entre recibos. Para incluir 2022–2025, colete esses quatro anos juntos. Ausência em 2023 é representada por NULL, não zero. Nenhum release público é criado. Veja [M1.3 — Silver piloto](docs/silver-pilot.md).
+
+## M1.4 — Gold piloto (dbt + DuckDB)
+
+```bash
+pip install -e '.[test,gold]'
+# Use o caminho emitido por sus360-silver --latest:
+sus360-gold --silver-bundle .local/silver/ID_DO_BUNDLE
+```
+
+O dbt materializa I01, I06 e I07 para Goiânia e Uberlândia em 2024. Os candidatos privados em `.local/gold/<bundle_id>/` incluem observações, linhagem e cobertura, sem promover release público. O comando executa os testes dbt antes da promoção atômica do diretório local; repetições verificam o bundle existente. Veja [M1.4 — Gold piloto](docs/gold-pilot.md).
