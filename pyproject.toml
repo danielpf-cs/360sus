@@ -7,14 +7,29 @@ name = "sus360"
 version = "0.1.0"
 description = "360SUS local data-engineering pilot"
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.30,<1",
+    "polars>=1,<2",
+    "duckdb>=1,<2",
+    "psycopg[binary]>=3.2,<4",
+]
 
 [project.optional-dependencies]
-test = ["httpx>=0.27,<1"]
+test = ["httpx>=0.27,<1", "httpx2>=2,<3"]
+gold = ["dbt-duckdb>=1.9,<2", "dbt-core>=1.10.5,<2"]
+orchestration = ["dagster>=1.13,<2", "dagster-webserver>=1.13,<2", "protobuf>=6,<7"]
 
 [project.scripts]
 sus360 = "sus360.pipeline:main"
 sus360-ingest = "sus360.ingest:main"
+sus360-silver = "sus360.silver:main"
+sus360-gold = "sus360.gold:main"
+sus360-batch = "sus360.orchestration:main"
+sus360-serving = "sus360.serving:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+sus360 = ["sql/*.sql"]
