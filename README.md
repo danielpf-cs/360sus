@@ -105,3 +105,20 @@ dagster dev -m sus360.orchestration -h 127.0.0.1 -p 3000
 ```
 
 O job `pilot_batch` contém quatro assets. O schedule semanal, segunda às 03:00 (America/Sao_Paulo), vem **desativado** e só dispara enquanto o daemon está em funcionamento. Veja [M1.5 — Orquestração](docs/orchestration-pilot.md).
+
+## M2.1 — PostgreSQL/PostGIS (serving privado)
+
+A partir da raiz do repositório, com Docker e Docker Compose disponíveis:
+
+```bash
+pip install -e '.[test,gold,orchestration,serving]'
+# Crie uma senha local e mantenha-a na sessão; não versione credenciais.
+export SUS360_POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+docker compose up -d --wait postgres
+export SUS360_DATABASE_URL="postgresql://postgres:${SUS360_POSTGRES_PASSWORD}@127.0.0.1:5433/sus360"
+sus360-serving migrate --postgis
+# Use o caminho exato emitido por sus360-gold ou sus360-batch:
+sus360-serving load --gold-bundle .local/gold/ID_DO_BUNDLE
+```
+
+A carga é transacional e privada; PostgreSQL armazena observações provisórias, evidências e cobertura, sem publicar release. A Role de leitura da API só acessa views de releases aprovados, ainda vazias. PostGIS prepara um catálogo espacial versionado, inicialmente vazio. A senha usada na criação inicial do volume precisa ser reutilizada em execuções futuras; não gere uma senha nova para um volume existente. Mais detalhes: [M2.1 — Serving](docs/serving-pilot.md).
