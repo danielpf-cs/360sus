@@ -12,6 +12,7 @@ Gold Parquet continua sendo a fonte de cálculo semântico. PostgreSQL recebe o 
 - candidate_coverage: esperado, elegível, provisório, ausente e aprovado (zero).
 - serving.releases e approved_observations: estrutura distinta para um fluxo futuro de aprovação, sem registros criados nesta etapa. current_release é ponteiro singleton, ainda vazio.
 - serving.public_releases e current_observations: views restritas à leitura pública futura.
+- Migration 003 adds the fields required by the release/observation API and `serving.public_observations`, an approved-only view for the read-only API role. It does not promote data or grant the API access to candidate tables.
 - internal_metadata.territory_geometry: opcional com PostGIS, versão + IBGE7, MultiPolygon SRID 4674 (SIRGAS 2000), índice GiST e checks de validade. Nenhuma concessão pública.
 
 As migrations SQL têm checksum e registro de aplicação; o lock transacional evita corrida durante a migração. O loader assume a role NOLOGIN sus360_loader_writer somente dentro da transação, com SELECT/INSERT nas quatro tabelas privadas, sem UPDATE/DELETE ou acesso ao schema serving. sus360_api_reader tem acesso exclusivamente às duas views públicas, sem leitura de candidatos ou dos metadados internos. Use um DB dedicado, execute migrations com proprietário e, no futuro, crie logins separados com a membresia mínima. Não utilize DSN do proprietário na API em produção. O ambiente local é de desenvolvimento, não um provisionamento de segurança de produção.
@@ -38,3 +39,5 @@ A CI usa serviço PostGIS descartável, extras instalados juntos, fixtures sint�
 ## Limites
 
 A API continua exatamente com o comportamento M0: sem release aprovado ou indicadores públicos. Não há procedimento de aprovação/promoção nem integração automática Dagster → PostgreSQL (carga manual explícita), processamento espacial, mapa, reconciliação externa ou geometrias oficiais. O Compose não é um deploy AWS, e as credenciais/roles reais de produção serão provisionadas separadamente. O teste local relacional usa PostgreSQL 16; PostGIS/Compose precisam ser verificados no ambiente com Docker ou pela CI.
+
+M2.2 implementa o runtime read-only de releases aprovados e observações anuais. Consulte [API runtime M2.2](api-runtime-m2.2.md) para limites de contrato, setup, testes e benchmark. Nenhuma rota pode consultar os candidatos privados.

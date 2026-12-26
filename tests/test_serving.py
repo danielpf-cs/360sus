@@ -128,6 +128,43 @@ class ServingIntegrationTests(unittest.TestCase):
             with self.as_role("sus360_api_reader") as conn:
                 conn.execute("SELECT * FROM internal_metadata.candidate_observations")
 
+    def test_api_reads_only_synthetic_approved_release(self):
+        import psycopg
+        from sus360.database import ReadPool
+        from sus360.database import DatabaseUnavailable
+        from sus360.repositories import ServingRepository
+        from sus360.services import ServingService
+        release_id = "00000000-0000-4000-8000-000000000123"
+        evidence = [{"snapshot_id":"fixture","agency":"fixture","dataset":"fixture",
+                     "url":"https://example.invalid/fixture","sha256":"e"*64,
+                     "acquired_at":"2026-01-01T00:00:00Z","input_role":"fixture",
+                     "source_partition":"fixture","transform_version":"fixture",
+                     "query_sha256":"f"*64}]
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("INSERT INTO serving.releases(release_id,candidate_id,approved_at,approval_evidence,geo_version,schema_version,manifest_sha256,period_start,period_end_exclusive) VALUES (%s,%s,now(),'synthetic test fixture','geo-test','1',%s,'2024-01-01','2025-01-01')",
+                         (release_id,self.first["candidate_id"],"a"*64))
+            conn.execute("INSERT INTO serving.approved_observations(release_id,ibge7,year,indicator_id,territorial_role,category_code,method_version,value,numerator,denominator,value_status,reference_date,unit,temporal_basis,evidence) VALUES (%s,'5208707',2024,'I07','service_location','all','fixture-v1',0.12345678,0,1000,'observed','2024-12-31','leitos/1000','december_stock',%s)",
+                         (release_id,psycopg.types.json.Jsonb(evidence)))
+            conn.execute("INSERT INTO serving.current_release(singleton,release_id) VALUES (true,%s)", (release_id,))
+        pool = ReadPool(self.dsn)
+        try:
+            service = ServingService(ServingRepository(pool))
+            result = service.list_observations(
+                release_id=__import__('uuid').UUID(release_id), territory_id="5208707", indicator_id="I07",
+                year_from=2024, year_to=2024, method_version=None, category_code="all",
+                territorial_role=None, period_kind="year", limit=50, cursor=None)
+            self.assertEqual(result["data"][0]["value"], "0.12345678")
+            self.assertEqual(len(result["data"][0]["evidence"]), 1)
+            with self.assertRaises(DatabaseUnavailable):
+                with pool.connection() as conn:
+                    conn.execute("SELECT * FROM internal_metadata.candidate_observations")
+        finally:
+            pool.close()
+            with psycopg.connect(self.dsn) as conn:
+                conn.execute("DELETE FROM serving.current_release WHERE release_id=%s", (release_id,))
+                conn.execute("DELETE FROM serving.approved_observations WHERE release_id=%s", (release_id,))
+                conn.execute("DELETE FROM serving.releases WHERE release_id=%s", (release_id,))
+
     def test_loader_cannot_approve_or_mutate_candidates(self):
         import psycopg
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):

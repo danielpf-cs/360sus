@@ -7,8 +7,8 @@ Projeto independente de portfólio de inteligência sobre dados públicos do SUS
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e '.[test]'
-python -m unittest discover -s tests -v
+pip install -e '.[test,gold,orchestration,serving]'
+python -m unittest discover -s tests -b
 ```
 
 Para usar os arquivos minimizados do Data Discovery (não incluídos no repositório, por condições de reutilização ainda pendentes):
@@ -23,7 +23,39 @@ O comando gera um JSON privado/content-addressed em `.local/candidates`. Consult
 uvicorn sus360.api:app --host 127.0.0.1 --port 8000
 ```
 
-`GET /v1/releases` informa que não há releases aprovados; `GET /health/ready` retorna 503 de propósito. Nenhum dado candidato é servido. Swagger local em /docs. O contrato projetado de 14 operações está em docs/openapi-v0.1.json; somente duas rotas de fundação implementadas neste marco.
+### M2.2 — API REST
+
+Configure a API com uma conta de login que seja membro apenas da role `sus360_api_reader`. A conta precisa acessar o banco indicado; não use o proprietário nem a role do loader:
+
+```bash
+export SUS360_DATABASE_URL='postgresql://sus360_api_login:SENHA@127.0.0.1:5433/sus360'
+export SUS360_API_CURSOR_SECRET="$(openssl rand -hex 32)"
+uvicorn sus360.api:app --host 127.0.0.1 --port 8000
+```
+
+O pool aceita no máximo quatro conexões, força `SET ROLE sus360_api_reader`, abre transações somente leitura e aplica timeout padrão de 2 s para comandos e 3 s para conexão/aquisição. Ajustes: `SUS360_API_POOL_MAX`, `SUS360_API_CONNECT_TIMEOUT`, `SUS360_API_STATEMENT_TIMEOUT_MS` e `SUS360_API_POOL_ACQUIRE_TIMEOUT`. Configure o mesmo `SUS360_API_CURSOR_SECRET` em todos os processos para reutilizar cursores entre instâncias.
+
+Rotas implementadas: `GET /health/live`, `GET /health/ready`, `GET /v1/releases`, `GET /v1/releases/{release_id}` e `GET /v1/observations`. A API consulta somente views de `serving`; não tem acesso ao schema `internal_metadata`. Readiness responde 503 quando o banco está indisponível ou não há release aprovado. O fluxo atual ainda não criou release aprovado.
+
+O modelo M2.1 ainda não tem tabelas aprovadas de catálogo de territórios, definições de indicadores, fontes, geometrias ou cobertura. Observações são anuais, pois a tabela atual só persiste `year`. As rotas de territórios, indicadores, perfil, comparação, ranking, mapas, fontes e agente ficam documentadas como bloqueadas, sem respostas inventadas. Detalhes em [API M2.2](docs/api-runtime-m2.2.md). Swagger em `/docs`; o contrato planejado completo continua em `docs/openapi-v0.1.json`.
+
+Execute a suite com:
+
+```bash
+python -m unittest discover -s tests -b
+```
+
+Os testes PostgreSQL de integração só executam quando `SUS360_TEST_DSN` aponta para um banco descartável vazio. Usam release e observação sintéticos e removem os registros ao final; nunca aprovam dados reais.
+
+Benchmark contra uma API em execução:
+
+```bash
+python scripts/benchmark_api.py --requests 100 \
+  --release-id UUID_APROVADO --territory-id 5208707 --indicator-id I07 \
+  --year 2024 --data-volume 'descrever volume sintético usado'
+```
+
+O estado do benchmark e as limitações deste ambiente estão em `docs/api-runtime-m2.2.md`.
 
 ## Documentação
 
