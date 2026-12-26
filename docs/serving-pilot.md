@@ -12,7 +12,7 @@ Gold Parquet continua sendo a fonte de cálculo semântico. PostgreSQL recebe o 
 - candidate_coverage: esperado, elegível, provisório, ausente e aprovado (zero).
 - serving.releases e approved_observations: estrutura distinta para um fluxo futuro de aprovação, sem registros criados nesta etapa. current_release é ponteiro singleton, ainda vazio.
 - serving.public_releases e current_observations: views restritas à leitura pública futura.
-- Migration 003 adds the fields required by the release/observation API and `serving.public_observations`, an approved-only view for the read-only API role. It does not promote data or grant the API access to candidate tables.
+- Migration 002a adds nullable `reference_date date`, omitted from the original approved-observation table but required by the API view. Migration 003 adds the remaining release/observation API fields and `serving.public_observations`, an approved-only view for the read-only API role. It does not promote data or grant the API access to candidate tables. Migration 003's SQL and checksum are unchanged.
 - internal_metadata.territory_geometry: opcional com PostGIS, versão + IBGE7, MultiPolygon SRID 4674 (SIRGAS 2000), índice GiST e checks de validade. Nenhuma concessão pública.
 
 As migrations SQL têm checksum e registro de aplicação; o lock transacional evita corrida durante a migração. O loader assume a role NOLOGIN sus360_loader_writer somente dentro da transação, com SELECT/INSERT nas quatro tabelas privadas, sem UPDATE/DELETE ou acesso ao schema serving. sus360_api_reader tem acesso exclusivamente às duas views públicas, sem leitura de candidatos ou dos metadados internos. Use um DB dedicado, execute migrations com proprietário e, no futuro, crie logins separados com a membresia mínima. Não utilize DSN do proprietário na API em produção. O ambiente local é de desenvolvimento, não um provisionamento de segurança de produção.
@@ -22,7 +22,7 @@ As migrations SQL têm checksum e registro de aplicação; o lock transacional e
 A imagem PostGIS 16/3.7 fornece PostgreSQL e extensão espacial. O Compose publica apenas 127.0.0.1:5433 e persiste dados em volume nomeado.
 
 ```bash
-pip install -e '.[test,gold,orchestration,serving]'
+pip install -e '.[test,gold,orchestration]'
 export SUS360_POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 docker compose up -d --wait postgres
 export SUS360_DATABASE_URL="postgresql://postgres:${SUS360_POSTGRES_PASSWORD}@127.0.0.1:5433/sus360"

@@ -7,7 +7,7 @@ Projeto independente de portfólio de inteligência sobre dados públicos do SUS
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e '.[test,gold,orchestration,serving]'
+pip install -e '.[test,gold,orchestration]'
 python -m unittest discover -s tests -b
 ```
 
@@ -33,7 +33,7 @@ export SUS360_API_CURSOR_SECRET="$(openssl rand -hex 32)"
 uvicorn sus360.api:app --host 127.0.0.1 --port 8000
 ```
 
-O pool aceita no máximo quatro conexões, força `SET ROLE sus360_api_reader`, abre transações somente leitura e aplica timeout padrão de 2 s para comandos e 3 s para conexão/aquisição. Ajustes: `SUS360_API_POOL_MAX`, `SUS360_API_CONNECT_TIMEOUT`, `SUS360_API_STATEMENT_TIMEOUT_MS` e `SUS360_API_POOL_ACQUIRE_TIMEOUT`. Configure o mesmo `SUS360_API_CURSOR_SECRET` em todos os processos para reutilizar cursores entre instâncias.
+O pool aceita no máximo quatro conexões, força `SET ROLE sus360_api_reader`, abre transações somente leitura e aplica timeout padrão de 2 s para comandos, até 3 s esperando uma conexão livre e até 3 s na abertura de uma conexão nova. A espera por vaga e a abertura têm orçamentos separados. Ajustes: `SUS360_API_POOL_MAX`, `SUS360_API_CONNECT_TIMEOUT`, `SUS360_API_STATEMENT_TIMEOUT_MS` e `SUS360_API_POOL_ACQUIRE_TIMEOUT`. Configure o mesmo `SUS360_API_CURSOR_SECRET` em todos os processos para reutilizar cursores entre instâncias.
 
 Rotas implementadas: `GET /health/live`, `GET /health/ready`, `GET /v1/releases`, `GET /v1/releases/{release_id}` e `GET /v1/observations`. A API consulta somente views de `serving`; não tem acesso ao schema `internal_metadata`. Readiness responde 503 quando o banco está indisponível ou não há release aprovado. O fluxo atual ainda não criou release aprovado.
 
@@ -143,7 +143,7 @@ O job `pilot_batch` contém quatro assets. O schedule semanal, segunda às 03:00
 A partir da raiz do repositório, com Docker e Docker Compose disponíveis:
 
 ```bash
-pip install -e '.[test,gold,orchestration,serving]'
+pip install -e '.[test,gold,orchestration]'
 # Crie uma senha local e mantenha-a na sessão; não versione credenciais.
 export SUS360_POSTGRES_PASSWORD="$(openssl rand -hex 24)"
 docker compose up -d --wait postgres

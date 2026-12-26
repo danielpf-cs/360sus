@@ -9,9 +9,14 @@ class ServingRepository:
         self.pool = pool
 
     def current_release_id(self):
+        row = self.current_release()
+        return row[0] if row else None
+
+    def current_release(self):
         with self.pool.connection() as conn:
-            row = conn.execute("SELECT release_id FROM serving.public_releases WHERE is_current LIMIT 1").fetchone()
-            return row[0] if row else None
+            return conn.execute("""SELECT release_id,approved_at,geo_version,schema_version,
+                manifest_sha256,period_start,period_end_exclusive
+                FROM serving.public_releases WHERE is_current LIMIT 1""").fetchone()
 
     def list_releases(self, limit: int, before: tuple | None):
         sql = """SELECT release_id,approved_at,geo_version,schema_version,manifest_sha256,

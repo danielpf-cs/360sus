@@ -42,8 +42,13 @@ def require(condition, code):
         raise ServingError(code)
 
 
+def migration_plan(*, postgis: bool = False) -> list[str]:
+    return (["001_serving.sql"] + (["002_postgis.sql"] if postgis else [])
+            + ["002a_api_observation_reference_date.sql", "003_api_public_views.sql"])
+
+
 def migrate(dsn: str, *, postgis: bool = False) -> list[str]:
-    scripts = ["001_serving.sql"] + (["002_postgis.sql"] if postgis else [])
+    scripts = migration_plan(postgis=postgis)
     applied = []
     with psycopg.connect(dsn) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('sus360-schema-migrations'))")

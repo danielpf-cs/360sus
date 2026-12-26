@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import statistics
@@ -14,10 +15,12 @@ from urllib.parse import urlencode
 
 
 def percentile(values: list[float], fraction: float) -> float:
+    if not 0 <= fraction <= 1:
+        raise ValueError("fraction must be between 0 and 1")
     ordered = sorted(values)
     if not ordered:
         return 0.0
-    index = max(0, min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5)))
+    index = max(0, math.ceil(len(ordered) * fraction) - 1)
     return ordered[index]
 
 

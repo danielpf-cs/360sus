@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import os
-from queue import Empty, LifoQueue
-from threading import Lock
+from threading import Condition
 from time import monotonic
 from typing import Iterator
 
@@ -28,8 +27,8 @@ class ReadPool:
         self.dsn, self.maximum = dsn, maximum
         self.connect_timeout, self.statement_timeout_ms = connect_timeout, statement_timeout_ms
         self.acquire_timeout = acquire_timeout
-        self._idle: LifoQueue = LifoQueue(maxsize=maximum)
-        self._lock = Lock()
+        self._idle = []
+        self._condition = Condition()
         self._created = 0
         self._closed = False
 
@@ -57,40 +56,42 @@ class ReadPool:
         deadline = monotonic() + self.acquire_timeout
         conn = None
         while conn is None:
-            if self._closed:
-                raise DatabaseUnavailable("pool closed")
-            try:
-                conn = self._idle.get_nowait()
-            except Empty:
-                create_connection = False
-                with self._lock:
-                    if self._created < self.maximum:
-                        self._created += 1
-                        create_connection = True
-                if create_connection:
-                    try:
-                        conn = self._new()
-                    except DatabaseUnavailable:
-                        with self._lock:
-                            self._created -= 1
-                        raise
+            create_connection = False
+            with self._condition:
+                while True:
                     if self._closed:
-                        conn.close()
-                        with self._lock:
-                            self._created -= 1
                         raise DatabaseUnavailable("pool closed")
-                if conn is None:
+                    while self._idle:
+                        candidate = self._idle.pop()
+                        if not candidate.closed:
+                            conn = candidate
+                            break
+                        self._created -= 1
+                        self._condition.notify_all()
+                    if conn is not None:
+                        break
+                    if self._created < self.maximum:
+                        self._created += 1  # Reserve a slot before connecting.
+                        create_connection = True
+                        break
                     remaining = deadline - monotonic()
                     if remaining <= 0:
                         raise DatabaseUnavailable("pool acquisition timed out")
-                    try:
-                        conn = self._idle.get(timeout=remaining)
-                    except Empty as exc:
-                        raise DatabaseUnavailable("pool acquisition timed out") from exc
-            if conn is not None and conn.closed:
-                with self._lock:
-                    self._created -= 1
-                conn = None
+                    self._condition.wait(remaining)
+            if create_connection:
+                try:
+                    conn = self._new()
+                except DatabaseUnavailable:
+                    with self._condition:
+                        self._created -= 1
+                        self._condition.notify_all()
+                    raise
+                with self._condition:
+                    if self._closed:
+                        conn.close()
+                        self._created -= 1
+                        self._condition.notify_all()
+                        raise DatabaseUnavailable("pool closed")
         try:
             yield conn
         except psycopg.Error as exc:
@@ -101,20 +102,19 @@ class ReadPool:
                     conn.rollback()
                 except psycopg.Error:
                     conn.close()
-                if conn.closed or self._closed:
-                    conn.close()
-                    with self._lock:
+                with self._condition:
+                    if conn.closed or self._closed:
+                        conn.close()
                         self._created -= 1
-                else:
-                    self._idle.put(conn)
+                    else:
+                        self._idle.append(conn)
+                    self._condition.notify_all()
 
     def close(self):
-        self._closed = True
-        while True:
-            try:
-                conn = self._idle.get_nowait()
-            except Empty:
-                break
-            conn.close()
-            with self._lock:
+        with self._condition:
+            self._closed = True
+            while self._idle:
+                conn = self._idle.pop()
+                conn.close()
                 self._created -= 1
+            self._condition.notify_all()
