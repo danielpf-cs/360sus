@@ -82,3 +82,26 @@ sus360-gold --silver-bundle .local/silver/ID_DO_BUNDLE
 ```
 
 O dbt materializa I01, I06 e I07 para Goiânia e Uberlândia em 2024. Os candidatos privados em `.local/gold/<bundle_id>/` incluem observações, linhagem e cobertura, sem promover release público. O comando executa os testes dbt antes da promoção atômica do diretório local; repetições verificam o bundle existente. Veja [M1.4 — Gold piloto](docs/gold-pilot.md).
+
+## M1.5 — Orquestração Dagster
+
+Instale **os extras juntos** (a resolução conjunta mantém dbt e Dagster compatíveis):
+
+```bash
+pip install -e '.[test,gold,orchestration]'
+python -m pip check
+python -m unittest discover -s tests -v
+sus360-batch --refresh
+```
+
+O refresh coleta o recorte fixo (IBGE 2022–2025, CNES 2024), passa os recibos da execução para Silver e depois o bundle exato para Gold. Para reprocessar sem rede use `sus360-batch --replay IBGE_RECEIPT CNES_RECEIPT`. Nenhuma etapa publica dados.
+
+Para abrir o painel local e inspecionar o histórico:
+
+```bash
+mkdir -p .local/dagster
+export DAGSTER_HOME="$PWD/.local/dagster"
+dagster dev -m sus360.orchestration -h 127.0.0.1 -p 3000
+```
+
+O job `pilot_batch` contém quatro assets. O schedule semanal, segunda às 03:00 (America/Sao_Paulo), vem **desativado** e só dispara enquanto o daemon está em funcionamento. Veja [M1.5 — Orquestração](docs/orchestration-pilot.md).
