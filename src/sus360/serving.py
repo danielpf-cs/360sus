@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from .bronze import digest, json_bytes
 from .gold import GoldError, hash_id, prior_bundle
 from .silver import SilverError, read_json
+from .serving_errors import ServingError
 
 # Fixed table and column identifiers, never sourced from a manifest or CLI.
 SPECS = {
@@ -33,10 +34,6 @@ PILOT = {"5208707", "3170206"}
 INDICATORS = {"I01", "I06", "I07"}
 
 
-class ServingError(ValueError):
-    pass
-
-
 def require(condition, code):
     if not condition:
         raise ServingError(code)
@@ -44,7 +41,8 @@ def require(condition, code):
 
 def migration_plan(*, postgis: bool = False) -> list[str]:
     return (["001_serving.sql"] + (["002_postgis.sql"] if postgis else [])
-            + ["002a_api_observation_reference_date.sql", "003_api_public_views.sql"])
+            + ["002a_api_observation_reference_date.sql", "003_api_public_views.sql",
+               "004_approval_and_catalog.sql"])
 
 
 def migrate(dsn: str, *, postgis: bool = False) -> list[str]:
@@ -159,16 +157,34 @@ def main():
     migration.add_argument("--postgis", action="store_true")
     loader = sub.add_parser("load", help="Load a private candidate, never approve it")
     loader.add_argument("--gold-bundle", type=Path, required=True)
+    approver_cmd = sub.add_parser("approve", help="Explicitly approve an eligible candidate as a release")
+    approver_cmd.add_argument("--candidate-id", required=True)
+    approver_cmd.add_argument("--approval-evidence", required=True)
+    approver_cmd.add_argument("--catalog-metadata", type=Path, required=True)
+    approver_cmd.add_argument("--approver", default=None)
     args = parser.parse_args()
     dsn = os.environ.get("SUS360_DATABASE_URL")
     if not dsn:
         parser.exit(1, "Set SUS360_DATABASE_URL (do not commit credentials).\n")
     try:
-        result = {"applied": migrate(dsn, postgis=args.postgis)} if args.command == "migrate" else load(dsn, args.gold_bundle)
+        if args.command == "migrate":
+            result = {"applied": migrate(dsn, postgis=args.postgis)}
+        elif args.command == "load":
+            result = load(dsn, args.gold_bundle)
+        else:
+            from .approval import ApprovalError, approve
+            result = approve(dsn, candidate_id=args.candidate_id,
+                             approval_evidence=args.approval_evidence,
+                             catalog_metadata=args.catalog_metadata, approver=args.approver)
         print(json.dumps(result, indent=2))
-    except (ServingError, GoldError, SilverError, OSError, psycopg.Error, duckdb.Error) as exc:
-        # No credentials or row contents in CLI failures.
-        parser.exit(1, f"Serving failed: {exc if isinstance(exc,(ServingError,GoldError,SilverError)) else type(exc).__name__}\n")
+    except (ServingError, GoldError, SilverError,
+            OSError, psycopg.Error, duckdb.Error) as exc:
+        # ApprovalError is a ServingError subclass. Do not reference the class
+        # imported only by the approve branch from migrate/load error handling.
+        safe = (getattr(exc, "code", str(exc)) if isinstance(exc, ServingError) else
+                str(exc) if isinstance(exc, (GoldError, SilverError)) else
+                type(exc).__name__)
+        parser.exit(1, f"Serving failed: {safe}\n")
 
 
 if __name__ == "__main__":

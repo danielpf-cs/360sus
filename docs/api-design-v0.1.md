@@ -126,8 +126,8 @@ Formato application/problem+json, campos type, title, status, code, detail, requ
 | 401 | AUTH_REQUIRED | Token beta ausente/inválido |
 | 403 | BETA_ACCESS_DENIED | Sem permissão de uso do agente |
 | 404 | RELEASE_NOT_FOUND / TERRITORY_NOT_FOUND / OBSERVATION_NOT_FOUND | Identificador inexistente/retirado |
-| 409 | RELEASE_NOT_APPROVED / INDICATOR_NOT_APPROVED / INCOMPATIBLE_SCOPE / GEOMETRY_UNAVAILABLE | Existe, mas não é publicável ou recorte inválido metodologicamente |
-| 422 | INVALID_FILTER / CURSOR_MISMATCH / PERIOD_MISMATCH | Contrato inválido, range incompatível, IDs repetidos |
+| 409 | RELEASE_NOT_APPROVED / INDICATOR_NOT_APPROVED / INCOMPATIBLE_SCOPE / SCOPE_NOT_APPROVED / GEOMETRY_UNAVAILABLE | Existe, mas não é publicável ou recorte inválido metodologicamente/geograficamente |
+| 422 | INVALID_FILTER / CURSOR_MISMATCH / PERIOD_MISMATCH / PERIOD_NOT_SUPPORTED / CATEGORY_NOT_SUPPORTED | Contrato inválido, período fora do release, categoria fora da cobertura aprovada ou IDs repetidos |
 | 429 | RATE_LIMITED / AI_BUDGET_EXHAUSTED | Limite ou orçamento |
 | 503 | NO_APPROVED_RELEASE / DATASTORE_UNAVAILABLE / AGENT_UNAVAILABLE | Temporariamente indisponível, Retry-After quando apropriado |
 

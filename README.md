@@ -23,7 +23,7 @@ O comando gera um JSON privado/content-addressed em `.local/candidates`. Consult
 uvicorn sus360.api:app --host 127.0.0.1 --port 8000
 ```
 
-### M2.2 — API REST
+### M2.2–M2.4 — API REST
 
 Configure a API com uma conta de login que seja membro apenas da role `sus360_api_reader`. A conta precisa acessar o banco indicado; não use o proprietário nem a role do loader:
 
@@ -35,9 +35,9 @@ uvicorn sus360.api:app --host 127.0.0.1 --port 8000
 
 O pool aceita no máximo quatro conexões, força `SET ROLE sus360_api_reader`, abre transações somente leitura e aplica timeout padrão de 2 s para comandos, até 3 s esperando uma conexão livre e até 3 s na abertura de uma conexão nova. A espera por vaga e a abertura têm orçamentos separados. Ajustes: `SUS360_API_POOL_MAX`, `SUS360_API_CONNECT_TIMEOUT`, `SUS360_API_STATEMENT_TIMEOUT_MS` e `SUS360_API_POOL_ACQUIRE_TIMEOUT`. Configure o mesmo `SUS360_API_CURSOR_SECRET` em todos os processos para reutilizar cursores entre instâncias.
 
-Rotas implementadas: `GET /health/live`, `GET /health/ready`, `GET /v1/releases`, `GET /v1/releases/{release_id}` e `GET /v1/observations`. A API consulta somente views de `serving`; não tem acesso ao schema `internal_metadata`. Readiness responde 503 quando o banco está indisponível ou não há release aprovado. O fluxo atual ainda não criou release aprovado.
+Rotas implementadas incluem readiness, releases, observações e catálogo versionado (M2.3), além do perfil territorial, comparações, rankings e mapas (M2.4). A API consulta somente views públicas de `serving`; não tem acesso ao schema `internal_metadata`. Readiness responde 503 quando o banco está indisponível ou não há release aprovado.
 
-O modelo M2.1 ainda não tem tabelas aprovadas de catálogo de territórios, definições de indicadores, fontes, geometrias ou cobertura. Observações são anuais, pois a tabela atual só persiste `year`. As rotas de territórios, indicadores, perfil, comparação, ranking, mapas, fontes e agente ficam documentadas como bloqueadas, sem respostas inventadas. Detalhes em [API M2.2](docs/api-runtime-m2.2.md). Swagger em `/docs`; o contrato planejado completo continua em `docs/openapi-v0.1.json`.
+As consultas analíticas usam um `release_id` aprovado fixo e respeitam o recorte municipal de 2024. Comparações exigem a mesma metodologia; ranking só usa scopes presentes em `release_coverage` e não afirma cobertura nacional. As observações continuam anuais. O mapa retorna 409 `GEOMETRY_UNAVAILABLE` até que exista geometria homologada e vinculada ao release; não usa fallback. Detalhes em [API M2.4](docs/api-runtime-m2.4.md) e no [plano M2.4](docs/implementation-plan-m2.4.md). Swagger em `/docs`; o contrato planejado está em `docs/openapi-v0.1.json`.
 
 Execute a suite com:
 

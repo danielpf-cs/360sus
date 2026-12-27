@@ -24,10 +24,10 @@ class MigrationPlanTests(unittest.TestCase):
         from sus360.serving import migration_plan
         self.assertEqual(migration_plan(postgis=False), [
             "001_serving.sql", "002a_api_observation_reference_date.sql",
-            "003_api_public_views.sql"])
+            "003_api_public_views.sql", "004_approval_and_catalog.sql"])
         self.assertEqual(migration_plan(postgis=True), [
             "001_serving.sql", "002_postgis.sql", "002a_api_observation_reference_date.sql",
-            "003_api_public_views.sql"])
+            "003_api_public_views.sql", "004_approval_and_catalog.sql"])
 
 
 def fixture(root, revision="a", invalid=False):
