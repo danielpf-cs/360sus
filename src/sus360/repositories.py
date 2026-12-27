@@ -155,3 +155,91 @@ class ServingRepository:
                 value_status,reason_code,reference_date,unit,temporal_basis,evidence
                 FROM serving.public_observation_detail WHERE release_id=%s AND observation_id=%s""",
                 (release_id, observation_id)).fetchone()
+
+    def list_profile_observations(self, release_id: UUID, territory_id: str, year: int):
+        """Return one territory/year in one query, with its release coverage."""
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT o.release_id,o.ibge7,o.year,o.indicator_id,
+                o.territorial_role,o.category_code,o.method_version,o.value,o.numerator,
+                o.denominator,o.value_status,o.reason_code,o.reference_date,o.unit,
+                o.temporal_basis,o.evidence,c.expected_count,c.eligible_count,c.valid_count,
+                c.missing_count,c.suppressed_count,c.scope,c.policy
+                FROM serving.public_observation_detail o
+                LEFT JOIN serving.public_release_coverage c
+                  ON c.release_id=o.release_id AND c.indicator_id=o.indicator_id AND c.year=o.year
+                WHERE o.release_id=%s AND o.ibge7=%s AND o.year=%s
+                ORDER BY o.indicator_id,o.method_version,o.territorial_role,o.category_code""",
+                (release_id, territory_id, year)).fetchall()
+
+    def list_territories_by_ids(self, release_id: UUID, territory_ids: list[str]):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT territory_id,name,level,parent_id,ibge_code,
+                geo_version,valid_from,valid_to FROM serving.public_territories
+                WHERE release_id=%s AND territory_id=ANY(%s)""",
+                (release_id, territory_ids)).fetchall()
+
+    def indicator_definitions(self, release_id: UUID, indicator_id: str | None = None):
+        sql = """SELECT indicator_id,method_version,title,description,unit,formula,period_kind,
+            temporal_basis,territorial_role,aggregation_rule,categories,approval_status,limitations
+            FROM serving.public_indicators WHERE release_id=%s"""
+        params: list = [release_id]
+        if indicator_id is not None:
+            sql += " AND indicator_id=%s"
+            params.append(indicator_id)
+        sql += " ORDER BY indicator_id,method_version"
+        with self.pool.connection() as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def list_comparison_observations(self, release_id: UUID, territory_ids: list[str],
+                                     indicator_id: str, year: int, method_version: str,
+                                     category_code: str, territorial_role: str | None):
+        sql = """SELECT o.release_id,o.ibge7,o.year,o.indicator_id,o.territorial_role,
+            o.category_code,o.method_version,o.value,o.numerator,o.denominator,o.value_status,
+            o.reason_code,o.reference_date,o.unit,o.temporal_basis,o.evidence,
+            c.expected_count,c.eligible_count,c.valid_count,c.missing_count,c.suppressed_count,
+            c.scope,c.policy
+            FROM serving.public_observation_detail o
+            LEFT JOIN serving.public_release_coverage c
+              ON c.release_id=o.release_id AND c.indicator_id=o.indicator_id AND c.year=o.year
+            WHERE o.release_id=%s AND o.ibge7=ANY(%s) AND o.indicator_id=%s AND o.year=%s
+              AND o.method_version=%s AND o.category_code=%s"""
+        params: list = [release_id, territory_ids, indicator_id, year, method_version, category_code]
+        if territorial_role is not None:
+            sql += " AND o.territorial_role=%s"
+            params.append(territorial_role)
+        sql += " ORDER BY o.ibge7,o.territorial_role,o.category_code,o.method_version"
+        with self.pool.connection() as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def release_coverage(self, release_id: UUID, indicator_id: str, year: int, scope: str | None = None):
+        sql = """SELECT expected_count,eligible_count,valid_count,missing_count,
+            suppressed_count,scope,policy FROM serving.public_release_coverage
+            WHERE release_id=%s AND indicator_id=%s AND year=%s"""
+        params: list = [release_id, indicator_id, year]
+        if scope is not None:
+            sql += " AND scope=%s"
+            params.append(scope)
+        sql += " ORDER BY scope LIMIT 2"
+        with self.pool.connection() as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def list_ranking_observations(self, release_id: UUID, indicator_id: str,
+                                  method_version: str, year: int, category_code: str,
+                                  territorial_role: str, scope: str, level: str):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT o.release_id,o.ibge7,o.year,o.indicator_id,
+                o.territorial_role,o.category_code,o.method_version,o.value,o.numerator,
+                o.denominator,o.value_status,o.reason_code,o.reference_date,o.unit,
+                o.temporal_basis,o.evidence,c.expected_count,c.eligible_count,c.valid_count,
+                c.missing_count,c.suppressed_count,c.scope,c.policy
+                FROM serving.public_observation_detail o
+                JOIN serving.public_territories t
+                  ON t.release_id=o.release_id AND t.territory_id=o.ibge7
+                JOIN serving.public_release_coverage c
+                  ON c.release_id=o.release_id AND c.indicator_id=o.indicator_id AND c.year=o.year
+                WHERE o.release_id=%s AND o.indicator_id=%s AND o.method_version=%s
+                  AND o.year=%s AND o.category_code=%s AND o.territorial_role=%s
+                  AND c.scope=%s AND t.level=%s
+                ORDER BY o.ibge7""",
+                (release_id, indicator_id, method_version, year, category_code,
+                 territorial_role, scope, level)).fetchall()

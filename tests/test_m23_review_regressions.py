@@ -197,8 +197,10 @@ class CliAndDocumentationReviewRegressionTests(unittest.TestCase):
         override = 'export SUS360_TEST_APPROVAL_DSN="$SUS360_TEST_DSN"'
         commands = text.split("### Comandos para Fedora", 1)[1]
         blocks = re.findall(r"```bash\n(.*?)\n```", commands, flags=re.S)
-        self.assertEqual(len(blocks), 2)
-        for block in blocks:
+        # M2.3 now documents a third isolated benchmark command after the two
+        # database integration profiles; only the first two blocks run unittest.
+        self.assertGreaterEqual(len(blocks), 2)
+        for block in blocks[:2]:
             self.assertIn("set -euo pipefail", block)
             self.assertIn("trap cleanup EXIT", block)
             self.assertIn(override, block)

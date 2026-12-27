@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from .exceptions import ApiProblem
 from .repositories import ServingRepository
 from .schemas import Definition, Evidence, Source, Territory
+from .serving import PILOT
 
 
 class ServingService:
@@ -145,7 +146,29 @@ class ServingService:
         if row is None:
             raise ApiProblem(404, "RELEASE_NOT_FOUND", "Not found", "Approved release was not found.")
         self._release(row)
-        return release_id
+        return row
+
+    @staticmethod
+    def _validate_pilot_slice(release_row, year: int, category_code: str):
+        requested_start, requested_end = date(year, 1, 1), date(year + 1, 1, 1)
+        if requested_start < release_row[5] or requested_end > release_row[6]:
+            raise ApiProblem(422, "PERIOD_NOT_SUPPORTED", "Period not supported",
+                             "The requested year is outside the approved release period.")
+        if category_code != "all":
+            raise ApiProblem(422, "CATEGORY_NOT_SUPPORTED", "Category not supported",
+                             "This pilot serves only the approved total category.")
+
+    @staticmethod
+    def _validate_pilot_level(level: str):
+        if level != "municipality":
+            raise ApiProblem(409, "SCOPE_NOT_APPROVED", "Scope not approved",
+                             "This pilot has approved analytical coverage only for municipalities.")
+
+    @staticmethod
+    def _validate_pilot_territory(row):
+        if row[2] != "municipality" or row[0] not in PILOT:
+            raise ApiProblem(409, "SCOPE_NOT_APPROVED", "Scope not approved",
+                             "This territory is not part of the approved municipal pilot scope.")
 
     @staticmethod
     def _territory(row):
@@ -252,7 +275,246 @@ class ServingService:
         return {"release_id": release_id, "data": self._observation(row[1:], observation_id=row[0])}
 
     @staticmethod
-    def _observation(row, observation_id=None):
+    def _coverage(row):
+        expected, eligible, valid, missing, suppressed, scope, policy = row
+        fraction = None if expected == 0 else format(Decimal(valid) / Decimal(expected), "f")
+        return {"expected": expected, "eligible": eligible, "valid": valid,
+                "missing": missing, "suppressed": suppressed, "scope": scope,
+                "policy": policy, "fraction_of_expected": fraction}
+
+    @staticmethod
+    def _annual_period(year: int, temporal_basis: str):
+        return {"kind": "year", "start": date(year, 1, 1),
+                "end_exclusive": date(year + 1, 1, 1), "temporal_basis": temporal_basis}
+
+    def territory_profile(self, release_id: UUID, territory_id: str, year: int):
+        release_row = self._approved_release(release_id)
+        self._validate_pilot_slice(release_row, year, "all")
+        territory_row = self.repo.get_territory(release_id, territory_id)
+        if territory_row is None:
+            raise ApiProblem(404, "TERRITORY_NOT_FOUND", "Not found",
+                             "Territory was not found in this release.")
+        self._validate_pilot_territory(territory_row)
+        definitions = self.repo.indicator_definitions(release_id)
+        approved = {row[0] for row in definitions if row[11] == "approved"}
+        unapproved = sorted({row[0] for row in definitions if row[11] != "approved" and row[0] not in approved})
+        observations = []
+        for row in self.repo.list_profile_observations(release_id, territory_id, year):
+            coverage = self._coverage(row[16:23]) if row[16] is not None else None
+            observations.append(self._observation(row[:16], coverage=coverage))
+        return {"release_id": release_id, "data": {
+            "territory": self._territory(territory_row), "observations": observations,
+            "unapproved_indicator_ids": unapproved}}
+
+    def _comparison_definition(self, release_id: UUID, indicator_id: str,
+                               method_version: str | None):
+        definitions = self.repo.indicator_definitions(release_id, indicator_id)
+        if not definitions:
+            raise ApiProblem(409, "INDICATOR_NOT_APPROVED", "Indicator not approved",
+                             "The indicator has no approved definition in this release.")
+        if method_version is not None:
+            matches = [row for row in definitions if row[1] == method_version]
+            if not matches:
+                raise ApiProblem(404, "INDICATOR_METHOD_VERSION_NOT_FOUND", "Not found",
+                                 "Indicator method version was not found in this release.")
+            if matches[0][11] != "approved":
+                raise ApiProblem(409, "INDICATOR_NOT_APPROVED", "Indicator not approved",
+                                 "The requested indicator method is not approved in this release.")
+            return matches[0]
+        approved = [row for row in definitions if row[11] == "approved"]
+        if not approved:
+            raise ApiProblem(409, "INDICATOR_NOT_APPROVED", "Indicator not approved",
+                             "The indicator has no approved definition in this release.")
+        if len(approved) != 1:
+            raise ApiProblem(409, "METHOD_VERSION_REQUIRED", "Method version required",
+                             "Select one approved method version for this release.")
+        return approved[0]
+
+    @staticmethod
+    def _validate_annual_period(period_kind: str, month: int | None, bimester: int | None):
+        if period_kind != "year" or month is not None or bimester is not None:
+            raise ApiProblem(422, "PERIOD_NOT_SUPPORTED", "Period not supported",
+                             "This release contains annual observations only.")
+
+    @staticmethod
+    def _missing_comparison_item(territory_id: str, indicator_id: str, method_version: str,
+                                 year: int, territorial_role: str, category_code: str,
+                                 unit: str, temporal_basis: str):
+        return {"id": None, "territory_id": territory_id, "indicator_id": indicator_id,
+                "method_version": method_version,
+                "period": ServingService._annual_period(year, temporal_basis),
+                "territorial_role": territorial_role, "category_code": category_code,
+                "unit": unit, "value": None, "numerator": None, "denominator": None,
+                "status": "missing", "reason_code": "NO_APPROVED_OBSERVATION",
+                "reference_date": None, "coverage": None, "evidence": [],
+                "limitations": ["No approved observation exists for this territory and period in this release."]}
+
+    def compare_territories(self, *, release_id: UUID, territory_ids: list[str],
+                            indicator_id: str, method_version: str | None, year: int,
+                            period_kind: str, month: int | None, bimester: int | None,
+                            category_code: str, territorial_role: str | None):
+        release_row = self._approved_release(release_id)
+        if not 2 <= len(territory_ids) <= 4:
+            raise ApiProblem(422, "TERRITORY_COUNT_INVALID", "Invalid territory count",
+                             "Compare between two and four territories.")
+        if len(set(territory_ids)) != len(territory_ids):
+            raise ApiProblem(422, "DUPLICATE_TERRITORY", "Duplicate territory",
+                             "Each territory may appear only once in a comparison.")
+        self._validate_annual_period(period_kind, month, bimester)
+        definition = self._comparison_definition(release_id, indicator_id, method_version)
+        self._validate_pilot_slice(release_row, year, category_code)
+        if territorial_role is not None and territorial_role != definition[8]:
+            raise ApiProblem(409, "INCOMPATIBLE_SCOPE", "Incompatible scope",
+                             "Territorial role does not match the approved indicator definition.")
+        territories = self.repo.list_territories_by_ids(release_id, territory_ids)
+        territory_by_id = {row[0]: row for row in territories}
+        unknown = [item for item in territory_ids if item not in territory_by_id]
+        if unknown:
+            raise ApiProblem(404, "TERRITORY_NOT_FOUND", "Not found",
+                             "One or more territories were not found in this release.")
+        for territory_row in territory_by_id.values():
+            self._validate_pilot_territory(territory_row)
+        coverage_rows = self.repo.release_coverage(release_id, indicator_id, year)
+        if not coverage_rows or coverage_rows[0][5] != "two_municipality_pilot":
+            raise ApiProblem(409, "ANALYTICAL_SCOPE_UNAVAILABLE", "Scope unavailable",
+                             "No approved coverage exists for the pilot analytical scope.")
+        if len(coverage_rows) != 1:
+            raise ApiProblem(503, "APPROVED_COVERAGE_AMBIGUOUS", "Service unavailable",
+                             "Approved coverage is ambiguous.", True)
+        rows = self.repo.list_comparison_observations(
+            release_id, territory_ids, indicator_id, year, definition[1], category_code, definition[8])
+        observation_by_territory = {}
+        for row in rows:
+            if row[1] in observation_by_territory:
+                raise ApiProblem(503, "APPROVED_OBSERVATION_DUPLICATE", "Service unavailable",
+                                 "Approved observation identity is inconsistent.", True)
+            observation_by_territory[row[1]] = row
+        items = []
+        for territory_id in territory_ids:
+            row = observation_by_territory.get(territory_id)
+            if row is None:
+                items.append(self._missing_comparison_item(
+                    territory_id, indicator_id, definition[1], year, definition[8], category_code,
+                    definition[4] or "", definition[7] or ""))
+            else:
+                coverage = (self._coverage(row[16:23])
+                            if len(row) >= 23 and row[16] is not None else None)
+                items.append(self._observation(row[:16], coverage=coverage))
+        method_keys = {(item["method_version"], item["territorial_role"], item["category_code"],
+                        item["period"]["kind"], item["period"]["temporal_basis"], item["unit"])
+                       for item in items if item["id"] is not None}
+        not_comparable = len(method_keys) > 1
+        insufficient = any(item["id"] is None or item["status"] != "observed"
+                           or item["value"] is None for item in items)
+        comparability = ("not_comparable" if not_comparable else
+                         "insufficient_data" if insufficient else "comparable")
+        differences = []
+        if comparability == "comparable":
+            reference = Decimal(items[0]["value"])
+            for item in items[1:]:
+                value = Decimal(item["value"])
+                absolute = value - reference
+                if reference == 0:
+                    differences.append({"territory_id": item["territory_id"],
+                        "reference_territory_id": items[0]["territory_id"],
+                        "absolute_difference": format(absolute, "f"), "percent_difference": None,
+                        "status": "division_by_zero", "reason_code": "REFERENCE_VALUE_ZERO"})
+                else:
+                    differences.append({"territory_id": item["territory_id"],
+                        "reference_territory_id": items[0]["territory_id"],
+                        "absolute_difference": format(absolute, "f"),
+                        "percent_difference": format((absolute / reference) * Decimal(100), "f"),
+                        "status": "calculated", "reason_code": None})
+        limitations = ["A comparação descreve somente este indicador, método, período e release; não avalia a qualidade geral da saúde."]
+        if comparability == "insufficient_data":
+            limitations.append("Há território sem observação aprovada publicável para o recorte solicitado.")
+        if comparability == "not_comparable":
+            limitations.append("O recorte solicitado não é metodologicamente compatível entre todos os territórios.")
+        if comparability == "insufficient_data":
+            missing_count = sum(item["id"] is None for item in items)
+            if missing_count > coverage_rows[0][3]:
+                raise ApiProblem(503, "APPROVED_COVERAGE_INVALID", "Service unavailable",
+                                 "Missing observations exceed the approved coverage count.", True)
+        return {"release_id": release_id, "data": {"items": items,
+                "comparability": comparability, "limitations": limitations,
+                "differences": differences}}
+
+    def rank_territories(self, *, release_id: UUID, indicator_id: str,
+                         method_version: str | None, year: int, period_kind: str,
+                         month: int | None, bimester: int | None, category_code: str,
+                         territorial_role: str | None, scope_id: str, level: str,
+                         direction: str, limit: int):
+        release_row = self._approved_release(release_id)
+        self._validate_pilot_slice(release_row, year, category_code)
+        self._validate_pilot_level(level)
+        self._validate_annual_period(period_kind, month, bimester)
+        definition = self._comparison_definition(release_id, indicator_id, method_version)
+        if territorial_role is not None and territorial_role != definition[8]:
+            raise ApiProblem(409, "INCOMPATIBLE_SCOPE", "Incompatible scope",
+                             "Territorial role does not match the approved indicator definition.")
+        coverage_rows = self.repo.release_coverage(release_id, indicator_id, year, scope_id)
+        if not coverage_rows:
+            raise ApiProblem(409, "RANKING_COVERAGE_UNAVAILABLE", "Coverage unavailable",
+                             "No approved coverage record matches this release and scope.")
+        coverage_row = coverage_rows[0]
+        if len(coverage_rows) != 1:
+            raise ApiProblem(503, "APPROVED_COVERAGE_AMBIGUOUS", "Service unavailable",
+                             "Approved coverage is ambiguous.", True)
+        expected, eligible, valid, missing, suppressed, scope, policy = coverage_row
+        rows = self.repo.list_ranking_observations(
+            release_id, indicator_id, definition[1], year, category_code, definition[8], scope, level)
+        rankable = [row for row in rows if row[10] == "observed" and row[7] is not None]
+        if len(rankable) > expected:
+            raise ApiProblem(503, "APPROVED_COVERAGE_INVALID", "Service unavailable",
+                             "Published observations exceed the approved coverage denominator.", True)
+        if expected <= 0 or Decimal(len(rankable)) / Decimal(expected) < Decimal("0.95"):
+            raise ApiProblem(409, "INSUFFICIENT_COVERAGE", "Insufficient coverage",
+                             "The requested ranking scope does not meet the approved coverage gate.")
+        if len(rankable) != valid:
+            raise ApiProblem(503, "APPROVED_COVERAGE_INVALID", "Service unavailable",
+                             "Published observations do not match approved coverage.", True)
+        rankable.sort(key=lambda row: (Decimal(row[7]) if direction == "asc" else -Decimal(row[7]), row[1]))
+        items = []
+        previous_value = None
+        current_rank = 0
+        for index, row in enumerate(rankable, start=1):
+            value = Decimal(row[7])
+            if previous_value is None or value != previous_value:
+                current_rank = index
+            previous_value = value
+            coverage = self._coverage(coverage_row)
+            items.append({"rank": current_rank,
+                          "observation": self._observation(row[:16], coverage=coverage)})
+        fraction = format(Decimal(len(rankable)) / Decimal(expected), "f")
+        coverage_data = {"expected": expected, "eligible": eligible, "valid": valid,
+                         "missing": missing, "suppressed": suppressed, "scope": scope,
+                         "policy": policy, "fraction_of_expected": fraction}
+        return {"release_id": release_id, "data": {"items": items[:limit],
+                "coverage": coverage_data, "tie_policy": "competition",
+                "excluded_count": expected - len(rankable)}}
+
+    def get_map(self, *, release_id: UUID, indicator_id: str,
+                method_version: str | None, year: int, period_kind: str,
+                month: int | None, bimester: int | None, category_code: str,
+                territorial_role: str | None, scope_id: str, level: str):
+        release_row = self._approved_release(release_id)
+        self._validate_pilot_slice(release_row, year, category_code)
+        self._validate_pilot_level(level)
+        self._validate_annual_period(period_kind, month, bimester)
+        definition = self._comparison_definition(release_id, indicator_id, method_version)
+        if territorial_role is not None and territorial_role != definition[8]:
+            raise ApiProblem(409, "INCOMPATIBLE_SCOPE", "Incompatible scope",
+                             "Territorial role does not match the approved indicator definition.")
+        if not self.repo.release_coverage(release_id, indicator_id, year, scope_id):
+            raise ApiProblem(404, "SCOPE_NOT_FOUND", "Not found",
+                             "Coverage scope was not found in this release.")
+        # There is no approved release-to-geometry manifest in the serving model.
+        # Do not query the private PostGIS scaffold or fall back to another version.
+        raise ApiProblem(409, "GEOMETRY_UNAVAILABLE", "Geometry unavailable",
+                         "This release has no approved geometry manifest for the requested map.")
+
+    @staticmethod
+    def _observation(row, observation_id=None, coverage=None):
         (release_id, territory_id, year, indicator_id, territorial_role, category_code,
          method_version, value, numerator, denominator, status, reason_code,
          reference_date, unit, temporal_basis, evidence) = row
@@ -282,4 +544,4 @@ class ServingService:
                 "numerator": None if numerator is None else format(Decimal(numerator), "f"),
                 "denominator": None if denominator is None else format(Decimal(denominator), "f"),
                 "status": status, "reason_code": reason_code, "reference_date": reference_date,
-                "coverage": None, "evidence": evidence or [], "limitations": []}
+                "coverage": coverage, "evidence": evidence or [], "limitations": []}

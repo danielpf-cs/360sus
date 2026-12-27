@@ -2,19 +2,22 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
+from pydantic import StringConstraints
 
 from .database import DatabaseUnavailable, ReadPool
 from .exceptions import ApiProblem, problem_response
 from .repositories import ServingRepository
 from .schemas import (DefinitionDetail, DefinitionList, Health, ObservationDetail,
                       ObservationList, Problem, ReleaseDetail, ReleaseList,
-                      SourceList, TerritoryDetail, TerritoryList)
+                      SourceList, TerritoryDetail, TerritoryList, Profile,
+                      Comparison, Ranking, Map)
 from .services import ServingService
 
 
@@ -181,3 +184,85 @@ def list_sources(request: Request, release_id: UUID,
          responses=PROBLEM(404, 422, 503, 500))
 def get_observation(request: Request, release_id: UUID, observation_id: UUID):
     return service(request).get_observation_detail(release_id, observation_id)
+
+
+@app.get("/v1/territories/{territory_id}/profile", response_model=Profile,
+         responses=PROBLEM(404, 409, 422, 503, 500))
+def get_territory_profile(request: Request, territory_id: str = Path(..., pattern=r"^[A-Z0-9_-]{1,32}$"),
+                          release_id: UUID = Query(...),
+                          year: int = Query(..., ge=1900, le=2100)):
+    return service(request).territory_profile(release_id, territory_id, year)
+
+
+@app.get("/v1/comparisons", response_model=Comparison,
+         responses=PROBLEM(404, 409, 422, 503, 500))
+def compare_territories(
+    request: Request,
+    release_id: UUID,
+    territory_ids: list[Annotated[str, StringConstraints(pattern=r"^[A-Z0-9_-]{1,32}$")]] = Query(
+        ..., min_length=2, max_length=4),
+    indicator_id: str = Query(..., pattern=r"^I(?:0[1-9]|10)$"),
+    year: int = Query(..., ge=1900, le=2100),
+    method_version: str | None = Query(None, max_length=100),
+    period_kind: str = Query("year", pattern=r"^(year|month|bimester)$"),
+    month: int | None = Query(None, ge=1, le=12),
+    bimester: int | None = Query(None, ge=1, le=6),
+    category_code: str = Query("all", max_length=64),
+    territorial_role: str | None = Query(None,
+        pattern=r"^(resident|service_location|declaring_entity|neutral)$"),
+):
+    return service(request).compare_territories(
+        release_id=release_id, territory_ids=territory_ids, indicator_id=indicator_id,
+        method_version=method_version, year=year, period_kind=period_kind,
+        month=month, bimester=bimester, category_code=category_code,
+        territorial_role=territorial_role)
+
+
+@app.get("/v1/rankings", response_model=Ranking,
+         responses=PROBLEM(404, 409, 422, 503, 500))
+def rank_territories(
+    request: Request,
+    release_id: UUID,
+    indicator_id: str = Query(..., pattern=r"^I(?:0[1-9]|10)$"),
+    year: int = Query(..., ge=1900, le=2100),
+    scope_id: str = Query(..., pattern=r"^[A-Za-z0-9_-]{1,32}$"),
+    level: str = Query(..., pattern=r"^(municipality|state|country|federal_district|district)$"),
+    method_version: str | None = Query(None, max_length=100),
+    period_kind: str = Query("year", pattern=r"^(year|month|bimester)$"),
+    month: int | None = Query(None, ge=1, le=12),
+    bimester: int | None = Query(None, ge=1, le=6),
+    category_code: str = Query("all", max_length=64),
+    territorial_role: str | None = Query(None,
+        pattern=r"^(resident|service_location|declaring_entity|neutral)$"),
+    direction: str = Query("desc", pattern=r"^(asc|desc)$"),
+    limit: int = Query(20, ge=1, le=100),
+):
+    return service(request).rank_territories(
+        release_id=release_id, indicator_id=indicator_id, method_version=method_version,
+        year=year, period_kind=period_kind, month=month, bimester=bimester,
+        category_code=category_code, territorial_role=territorial_role,
+        scope_id=scope_id, level=level, direction=direction, limit=limit)
+
+
+@app.get("/v1/maps", response_model=Map,
+         responses=PROBLEM(404, 409, 422, 503, 500))
+def get_map_values(
+    request: Request,
+    release_id: UUID,
+    indicator_id: str = Query(..., pattern=r"^I(?:0[1-9]|10)$"),
+    year: int = Query(..., ge=1900, le=2100),
+    scope_id: str = Query(..., pattern=r"^[A-Za-z0-9_-]{1,32}$"),
+    method_version: str | None = Query(None, max_length=100),
+    period_kind: str = Query("year", pattern=r"^(year|month|bimester)$"),
+    month: int | None = Query(None, ge=1, le=12),
+    bimester: int | None = Query(None, ge=1, le=6),
+    category_code: str = Query("all", max_length=64),
+    territorial_role: str | None = Query(None,
+        pattern=r"^(resident|service_location|declaring_entity|neutral)$"),
+    level: Literal["municipality", "state", "country", "federal_district", "district"] = Query(...),
+):
+    return service(request).get_map(
+        release_id=release_id, indicator_id=indicator_id, method_version=method_version,
+        year=year, period_kind=period_kind, month=month, bimester=bimester,
+        category_code=category_code, territorial_role=territorial_role, scope_id=scope_id,
+        level=level)

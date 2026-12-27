@@ -201,5 +201,84 @@ class SourceList(StrictModel):
     page: Page
 
 
+class ProfileData(StrictModel):
+    territory: Territory
+    observations: list[Observation]
+    unapproved_indicator_ids: list[str]
+
+
+class Profile(StrictModel):
+    release_id: UUID
+    data: ProfileData
+
+
+class ComparisonDifference(StrictModel):
+    territory_id: str = Field(pattern=r"^[A-Z0-9_-]{1,32}$")
+    reference_territory_id: str = Field(pattern=r"^[A-Z0-9_-]{1,32}$")
+    absolute_difference: str | None = Field(default=None, pattern=r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
+    percent_difference: str | None = Field(default=None, pattern=r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
+    status: Literal["calculated", "division_by_zero"]
+    reason_code: str | None = None
+
+
+class ComparisonData(StrictModel):
+    items: list[Observation] = Field(min_length=2, max_length=4)
+    comparability: Literal["comparable", "insufficient_data", "not_comparable"]
+    limitations: list[str]
+    differences: list[ComparisonDifference]
+
+
+class Comparison(StrictModel):
+    release_id: UUID
+    data: ComparisonData
+
+
+class RankingItem(StrictModel):
+    rank: int = Field(ge=1)
+    observation: Observation
+
+
+class RankingData(StrictModel):
+    items: list[RankingItem]
+    coverage: Coverage
+    tie_policy: Literal["competition"]
+    excluded_count: int = Field(ge=0)
+
+
+class Ranking(StrictModel):
+    release_id: UUID
+    data: RankingData
+
+
+class MapCell(StrictModel):
+    territory_id: str = Field(pattern=r"^[A-Z0-9_-]{1,32}$")
+    value: str | None = Field(pattern=r"^-?(0|[1-9][0-9]*)(\.[0-9]+)?$")
+    status: Literal["observed", "missing", "not_applicable", "provisional", "suppressed", "invalid"]
+    reason_code: str | None
+    observation_id: UUID | None
+
+
+class GeometryManifest(StrictModel):
+    geo_version: str
+    format: Literal["geojson", "pmtiles"]
+    url: str = Field(json_schema_extra={"format": "uri-reference"})
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    join_key: Literal["territory_id"]
+    level: Literal["municipality", "state", "country", "federal_district", "district"]
+
+
+class MapData(StrictModel):
+    definition: Definition
+    period: Period
+    coverage: Coverage
+    geometry: GeometryManifest
+    cells: list[MapCell] = Field(max_length=6000)
+
+
+class Map(StrictModel):
+    release_id: UUID
+    data: MapData
+
+
 def decimal_string(value: Decimal | None) -> str | None:
     return None if value is None else format(value, "f")

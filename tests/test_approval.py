@@ -435,6 +435,115 @@ class ApprovalIntegrationTests(unittest.TestCase):
                 self.assertIsNone(audit[3])
 
     @unittest.skipUnless(HTTP_AVAILABLE, "install the test extra for Starlette TestClient")
+    def test_m24_analytics_endpoints_use_only_synthetic_approved_release(self):
+        catalog = {**self.catalog, "territories": [
+            *self.catalog["territories"],
+            {"territory_id": "5201108", "name": "Synthetic Anápolis",
+             "level": "municipality", "parent_id": "52", "ibge_code": "5201108",
+             "valid_from": "2024-01-01", "valid_to": None},
+        ]}
+        result = self._approve(catalog=catalog)
+        release_id = result["release_id"]
+        client = self._client()
+        with client:
+            params = {"release_id": release_id}
+            profile = client.get("/v1/territories/5208707/profile",
+                                 params={**params, "year": 2024})
+            self.assertEqual(profile.status_code, 200, profile.text)
+            self.assertEqual(profile.json()["data"]["territory"]["id"], "5208707")
+            self.assertEqual(profile.json()["data"]["unapproved_indicator_ids"], ["I02"])
+            self.assertEqual({row["indicator_id"] for row in profile.json()["data"]["observations"]},
+                             {"I01", "I06", "I07"})
+            self.assertEqual(Decimal(profile.json()["data"]["observations"][1]["value"]), Decimal(0))
+            unknown = client.get("/v1/territories/9999999/profile",
+                                 params={**params, "year": 2024})
+            self.assertEqual((unknown.status_code, unknown.json()["code"]),
+                             (404, "TERRITORY_NOT_FOUND"))
+            # Catalog endpoints retain the extra valid geography from the approved catalog;
+            # analytics endpoints must still enforce the narrower two-municipality pilot.
+            catalogued_nonpilot = client.get("/v1/territories/5201108", params=params)
+            self.assertEqual(catalogued_nonpilot.status_code, 200, catalogued_nonpilot.text)
+            nonpilot_profile = client.get("/v1/territories/5201108/profile",
+                params={**params, "year": 2024})
+            self.assertEqual((nonpilot_profile.status_code, nonpilot_profile.json()["code"]),
+                             (409, "SCOPE_NOT_APPROVED"))
+            missing_release = client.get("/v1/territories/5208707/profile",
+                params={"release_id": str(uuid5(NAMESPACE_URL, "m24-unknown")), "year": 2024})
+            self.assertEqual((missing_release.status_code, missing_release.json()["code"]),
+                             (404, "RELEASE_NOT_FOUND"))
+            unsupported_year = client.get("/v1/territories/5208707/profile",
+                params={**params, "year": 2023})
+            self.assertEqual((unsupported_year.status_code, unsupported_year.json()["code"]),
+                             (422, "PERIOD_NOT_SUPPORTED"))
+
+            comparison = client.get("/v1/comparisons", params=[
+                ("release_id", release_id), ("territory_ids", "3170206"),
+                ("territory_ids", "5208707"), ("indicator_id", "I06"), ("year", 2024)])
+            self.assertEqual(comparison.status_code, 200, comparison.text)
+            self.assertEqual(comparison.json()["data"]["comparability"], "comparable")
+            self.assertEqual([item["territory_id"] for item in comparison.json()["data"]["items"]],
+                             ["3170206", "5208707"])
+            self.assertEqual(comparison.json()["data"]["differences"][0]["status"], "division_by_zero")
+            nonpilot_comparison = client.get("/v1/comparisons", params=[
+                ("release_id", release_id), ("territory_ids", "5208707"),
+                ("territory_ids", "5201108"), ("indicator_id", "I06"), ("year", 2024)])
+            self.assertEqual((nonpilot_comparison.status_code, nonpilot_comparison.json()["code"]),
+                             (409, "SCOPE_NOT_APPROVED"))
+            duplicate = client.get("/v1/comparisons", params=[
+                ("release_id", release_id), ("territory_ids", "3170206"),
+                ("territory_ids", "3170206"), ("indicator_id", "I06"), ("year", 2024)])
+            self.assertEqual((duplicate.status_code, duplicate.json()["code"]),
+                             (422, "DUPLICATE_TERRITORY"))
+            unapproved = client.get("/v1/comparisons", params=[
+                ("release_id", release_id), ("territory_ids", "3170206"),
+                ("territory_ids", "5208707"), ("indicator_id", "I02"), ("year", 2024)])
+            self.assertEqual((unapproved.status_code, unapproved.json()["code"]),
+                             (409, "INDICATOR_NOT_APPROVED"))
+            unsupported_category = client.get("/v1/comparisons", params=[
+                ("release_id", release_id), ("territory_ids", "3170206"),
+                ("territory_ids", "5208707"), ("indicator_id", "I06"),
+                ("year", 2024), ("category_code", "not-approved")])
+            self.assertEqual((unsupported_category.status_code, unsupported_category.json()["code"]),
+                             (422, "CATEGORY_NOT_SUPPORTED"))
+            incompatible_role = client.get("/v1/comparisons", params=[
+                ("release_id", release_id), ("territory_ids", "3170206"),
+                ("territory_ids", "5208707"), ("indicator_id", "I06"),
+                ("year", 2024), ("territorial_role", "resident")])
+            self.assertEqual((incompatible_role.status_code, incompatible_role.json()["code"]),
+                             (409, "INCOMPATIBLE_SCOPE"))
+
+            ranking = client.get("/v1/rankings", params={**params, "indicator_id": "I06",
+                "year": 2024, "scope_id": "two_municipality_pilot", "level": "municipality",
+                "direction": "desc", "limit": 1})
+            self.assertEqual(ranking.status_code, 200, ranking.text)
+            self.assertEqual(Decimal(ranking.json()["data"]["items"][0]["observation"]["value"]),
+                             Decimal(0))
+            self.assertEqual(ranking.json()["data"]["items"][0]["rank"], 1)
+            self.assertEqual(ranking.json()["data"]["coverage"]["expected"], 2)
+            self.assertEqual(ranking.json()["data"]["excluded_count"], 0)
+            outside_scope = client.get("/v1/rankings", params={**params, "indicator_id": "I06",
+                "year": 2024, "scope_id": "BR", "level": "municipality"})
+            self.assertEqual((outside_scope.status_code, outside_scope.json()["code"]),
+                             (409, "RANKING_COVERAGE_UNAVAILABLE"))
+            outside_level = client.get("/v1/rankings", params={**params, "indicator_id": "I06",
+                "year": 2024, "scope_id": "two_municipality_pilot", "level": "state"})
+            self.assertEqual((outside_level.status_code, outside_level.json()["code"]),
+                             (409, "SCOPE_NOT_APPROVED"))
+
+            map_response = client.get("/v1/maps", params={**params, "indicator_id": "I06",
+                "year": 2024, "scope_id": "two_municipality_pilot", "level": "municipality"})
+            self.assertEqual((map_response.status_code, map_response.json()["code"]),
+                             (409, "GEOMETRY_UNAVAILABLE"))
+            invalid_map_level = client.get("/v1/maps", params={**params, "indicator_id": "I06",
+                "year": 2024, "scope_id": "two_municipality_pilot", "level": "state"})
+            self.assertEqual((invalid_map_level.status_code, invalid_map_level.json()["code"]),
+                             (409, "SCOPE_NOT_APPROVED"))
+            openapi = client.get("/openapi.json").json()
+            for path in ("/v1/territories/{territory_id}/profile", "/v1/comparisons",
+                         "/v1/rankings", "/v1/maps"):
+                self.assertIn(path, openapi["paths"])
+
+    @unittest.skipUnless(HTTP_AVAILABLE, "install the test extra for Starlette TestClient")
     def test_approved_version_survives_unapproved_future_definition(self):
         catalog = json.loads(json.dumps(self.catalog))
         current = next(d for d in catalog["indicator_definitions"]
@@ -879,11 +988,15 @@ class ApprovalIntegrationTests(unittest.TestCase):
                           "SELECT * FROM internal_metadata.approval_events",
                           "SELECT * FROM internal_metadata.approvals",
                           "SELECT * FROM serving.release_territories",
+                          "SELECT * FROM serving.release_coverage",
                           "INSERT INTO serving.releases DEFAULT VALUES"):
                 with self.subTest(query=query), self.assertRaises(
                         (psycopg.errors.InsufficientPrivilege, psycopg.errors.ReadOnlySqlTransaction)):
                     conn.execute(query)
                 conn.rollback()
+            for view in ("serving.public_observation_detail", "serving.public_release_coverage",
+                         "serving.public_territories", "serving.public_indicators"):
+                conn.execute(f"SELECT * FROM {view} WHERE false")
         with psycopg.connect(self.loader_dsn) as conn:
             conn.execute("SET LOCAL ROLE sus360_loader_writer")
             self.assertEqual(conn.execute("SELECT current_user").fetchone()[0], "sus360_loader_writer")
@@ -911,6 +1024,10 @@ class ApprovalIntegrationTests(unittest.TestCase):
                 'serving.releases','SELECT')""").fetchone()[0])
             self.assertTrue(conn.execute("""SELECT has_table_privilege('sus360_api_reader',
                 'serving.public_observation_detail','SELECT')""").fetchone()[0])
+            for view in ("public_territories", "public_indicators", "public_sources",
+                         "public_release_coverage"):
+                self.assertTrue(conn.execute("SELECT has_table_privilege('sus360_api_reader',%s,'SELECT')",
+                                             ("serving." + view,)).fetchone()[0], view)
 
     def test_checksums_and_migration_idempotency(self):
         from sus360.serving import migrate

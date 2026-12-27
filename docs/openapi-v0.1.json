@@ -1399,7 +1399,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Z0-9_-]{1,32}$"
+              "pattern": "^[A-Za-z0-9_-]{1,32}$"
             },
             "description": ""
           },
@@ -1643,7 +1643,7 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[A-Z0-9_-]{1,32}$"
+              "pattern": "^[A-Za-z0-9_-]{1,32}$"
             },
             "description": ""
           },
@@ -3033,12 +3033,20 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "differences": {
+                "type": "array",
+                "description": "Diferenças de cada território em relação ao primeiro item, somente quando comparável.",
+                "items": {
+                  "$ref": "#/components/schemas/ComparisonDifference"
+                }
               }
             },
             "required": [
               "items",
               "comparability",
-              "limitations"
+              "limitations",
+              "differences"
             ],
             "additionalProperties": false
           }
@@ -3046,6 +3054,63 @@
         "required": [
           "release_id",
           "data"
+        ],
+        "additionalProperties": false
+      },
+      "ComparisonDifference": {
+        "type": "object",
+        "properties": {
+          "territory_id": {
+            "type": "string",
+            "pattern": "^[A-Z0-9_-]{1,32}$"
+          },
+          "reference_territory_id": {
+            "type": "string",
+            "pattern": "^[A-Z0-9_-]{1,32}$"
+          },
+          "absolute_difference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "percent_difference": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "calculated",
+              "division_by_zero"
+            ]
+          },
+          "reason_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "territory_id",
+          "reference_territory_id",
+          "absolute_difference",
+          "percent_difference",
+          "status",
+          "reason_code"
         ],
         "additionalProperties": false
       },
