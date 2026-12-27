@@ -4,12 +4,14 @@ from __future__ import annotations
 import base64
 from datetime import date
 from decimal import Decimal
+from collections import OrderedDict
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+from threading import RLock
 from typing import Any
 from uuid import UUID, uuid5, NAMESPACE_URL
 from pydantic import ValidationError
@@ -18,11 +20,14 @@ from .exceptions import ApiProblem
 from .repositories import ServingRepository
 from .schemas import Definition, Evidence, Source, Territory
 from .serving import PILOT
+from .geospatial import GEO_VERSION_PREFIX, canonical_json
 
 
 class ServingService:
     def __init__(self, repo: ServingRepository):
         self.repo = repo
+        self._pilot_geography_cache: OrderedDict[str, tuple[bytes, str, tuple[str, ...]]] = OrderedDict()
+        self._pilot_geography_cache_lock = RLock()
         configured_secret = os.getenv("SUS360_API_CURSOR_SECRET")
         self._cursor_secret = configured_secret.encode() if configured_secret else secrets.token_bytes(32)
 
@@ -78,6 +83,90 @@ class ServingService:
                              "No approved release is available.", False)
         self._release(current)
         return {"status": "ok", "serving_db": "ok", "has_approved_release": True}
+
+    def list_geography_versions(self):
+        self._require_geography_capability()
+        return {"data": [self._geography_version(row) for row in self.repo.list_geography_versions()]}
+
+    def _require_geography_capability(self):
+        if not self.repo.geography_capability_available():
+            raise ApiProblem(503, "GEOGRAPHY_CAPABILITY_UNAVAILABLE", "Geography unavailable",
+                             "This database has no installed PostGIS geography serving schema.", False)
+
+    @staticmethod
+    def _geography_version(row):
+        return {"geo_version": row[0], "source_version": row[1],
+                "manifest_sha256": row[2], "attribution": row[3], "license_uri": row[4],
+                "approved_at": row[5], "feature_count": row[6]}
+
+    def _approved_geography(self, geo_version: str):
+        self._require_geography_capability()
+        row = self.repo.get_geography_version(geo_version)
+        if row is None:
+            raise ApiProblem(404, "GEOGRAPHY_VERSION_NOT_FOUND", "Not found",
+                             "Approved geography version was not found.")
+        return self._geography_version(row)
+
+    def list_geography_territories(self, geo_version: str, level: str, parent_id: str | None):
+        self._approved_geography(geo_version)
+        rows = self.repo.list_geography_territories(geo_version, level, parent_id)
+        return {"geo_version": geo_version, "data": [
+            {"id": row[1], "level": row[2], "parent_id": row[3], "name": row[4],
+             "source_sha256": row[5], "feature_sha256": row[6]} for row in rows]}
+
+    @staticmethod
+    def _normalize_geometry_coordinates(value):
+        if isinstance(value, list):
+            return [ServingService._normalize_geometry_coordinates(item) for item in value]
+        return float(f"{Decimal(str(value)).quantize(Decimal('0.000000001')):.9f}")
+
+    def geography_feature_collection(self, geo_version: str, level: str, parent_id: str | None,
+                                     simplification: str, territory_ids: list[str] | None = None):
+        self._approved_geography(geo_version)
+        ordered_ids = tuple(sorted(set(territory_ids))) if territory_ids is not None else None
+        pilot_cacheable = (level == "municipality" and parent_id is None and simplification == "low"
+                           and ordered_ids == tuple(sorted(PILOT)))
+        if pilot_cacheable:
+            with self._pilot_geography_cache_lock:
+                cached = self._pilot_geography_cache.get(geo_version)
+                if cached is not None:
+                    self._pilot_geography_cache.move_to_end(geo_version)
+                    return cached
+        rows = self.repo.list_geography_features(
+            geo_version, level, parent_id, simplification,
+            None if ordered_ids is None else list(ordered_ids))
+        features = []
+        for row in rows:
+            try:
+                geometry = json.loads(row[4]) if isinstance(row[4], str) else row[4]
+            except (TypeError, ValueError):
+                raise ApiProblem(503, "APPROVED_GEOMETRY_INVALID", "Service unavailable",
+                                 "Approved geography data is invalid.", True) from None
+            geometry["coordinates"] = self._normalize_geometry_coordinates(geometry["coordinates"])
+            features.append({"type": "Feature", "id": row[0],
+                             "properties": {"territory_id": row[0], "level": row[1],
+                                            "parent_id": row[2], "name": row[3]},
+                             "geometry": geometry})
+        found_ids = tuple(feature["id"] for feature in features)
+        if ordered_ids is not None and set(found_ids) != set(ordered_ids):
+            raise ApiProblem(404, "GEOGRAPHY_TERRITORY_NOT_FOUND", "Not found",
+                             "One or more territories were not found in this geography version.")
+        if not features:
+            raise ApiProblem(404, "GEOGRAPHY_FEATURES_NOT_FOUND", "Not found",
+                             "No approved geometry matched the requested geography filters.")
+        body = canonical_json({"type": "FeatureCollection", "features": features})
+        result = (body, hashlib.sha256(body).hexdigest(), found_ids)
+        if pilot_cacheable:
+            with self._pilot_geography_cache_lock:
+                existing = self._pilot_geography_cache.get(geo_version)
+                if existing is not None:
+                    self._pilot_geography_cache.move_to_end(geo_version)
+                    return existing
+                self._pilot_geography_cache[geo_version] = result
+                self._pilot_geography_cache.move_to_end(geo_version)
+                while len(self._pilot_geography_cache) > 8:
+                    self._pilot_geography_cache.popitem(last=False)
+        return result
 
     def list_releases(self, limit: int, cursor: str | None):
         filters = {"limit": limit}
@@ -505,13 +594,75 @@ class ServingService:
         if territorial_role is not None and territorial_role != definition[8]:
             raise ApiProblem(409, "INCOMPATIBLE_SCOPE", "Incompatible scope",
                              "Territorial role does not match the approved indicator definition.")
-        if not self.repo.release_coverage(release_id, indicator_id, year, scope_id):
+        if scope_id != "two_municipality_pilot":
+            raise ApiProblem(409, "SCOPE_NOT_APPROVED", "Scope not approved",
+                             "This pilot map serves only the approved two-municipality scope.")
+        coverage_rows = self.repo.release_coverage(release_id, indicator_id, year, scope_id)
+        if not coverage_rows:
             raise ApiProblem(404, "SCOPE_NOT_FOUND", "Not found",
                              "Coverage scope was not found in this release.")
-        # There is no approved release-to-geometry manifest in the serving model.
-        # Do not query the private PostGIS scaffold or fall back to another version.
-        raise ApiProblem(409, "GEOMETRY_UNAVAILABLE", "Geometry unavailable",
-                         "This release has no approved geometry manifest for the requested map.")
+        geo_version = release_row[2]
+        if re.fullmatch(re.escape(GEO_VERSION_PREFIX) + r"-[0-9a-f]{16}", geo_version) is None:
+            raise ApiProblem(409, "GEOMETRY_UNAVAILABLE", "Geometry unavailable",
+                             "This release uses a geography version without a public artifact route.")
+        if not self.repo.geography_capability_available():
+            raise ApiProblem(409, "GEOMETRY_UNAVAILABLE", "Geometry unavailable",
+                             "This database has no approved geography capability for this release.")
+        geography = self.repo.get_geography_version(geo_version)
+        if geography is None:
+            raise ApiProblem(409, "GEOMETRY_UNAVAILABLE", "Geometry unavailable",
+                             "This release has no approved matching geography version.")
+        if len(coverage_rows) != 1:
+            raise ApiProblem(503, "APPROVED_COVERAGE_AMBIGUOUS", "Service unavailable",
+                             "Approved coverage is ambiguous.", True)
+        pilot_ids = tuple(sorted(PILOT))
+        try:
+            _, geometry_sha, geometry_ids = self.geography_feature_collection(
+                geo_version, "municipality", None, "low", list(pilot_ids))
+        except ApiProblem as exc:
+            if exc.code == "GEOGRAPHY_TERRITORY_NOT_FOUND":
+                raise ApiProblem(409, "GEOMETRY_UNAVAILABLE", "Geometry unavailable",
+                                 "The approved geography does not contain all pilot territories.") from None
+            raise
+        if set(geometry_ids) != PILOT:
+            raise ApiProblem(409, "GEOMETRY_UNAVAILABLE", "Geometry unavailable",
+                             "The approved geography does not contain all pilot territories.")
+        rows = self.repo.list_map_observations(
+            release_id, indicator_id, definition[1], year, category_code,
+            definition[8], scope_id, "municipality")
+        cells = []
+        seen = set()
+        for row in rows:
+            observation_id = row[0]
+            observation = self._observation(row[1:], observation_id=observation_id)
+            if observation["territory_id"] not in PILOT:
+                raise ApiProblem(503, "APPROVED_MAP_SCOPE_INVALID", "Service unavailable",
+                                 "Published map observations exceed the approved pilot scope.", True)
+            if observation["territory_id"] in seen:
+                raise ApiProblem(503, "APPROVED_OBSERVATION_DUPLICATE", "Service unavailable",
+                                 "Approved observation identity is inconsistent.", True)
+            seen.add(observation["territory_id"])
+            cells.append({"territory_id": observation["territory_id"],
+                          "value": observation["value"] if observation["status"] == "observed" else None,
+                          "status": observation["status"], "reason_code": observation["reason_code"],
+                          "observation_id": observation_id})
+        if len(cells) > 6000:
+            raise ApiProblem(503, "MAP_CELL_LIMIT_EXCEEDED", "Service unavailable",
+                             "The approved map exceeds the supported cell limit.", False)
+        if (len(cells) > coverage_rows[0][0]
+                or sum(cell["status"] == "observed" for cell in cells) != coverage_rows[0][2]):
+            raise ApiProblem(503, "APPROVED_COVERAGE_INVALID", "Service unavailable",
+                             "Published map cells do not match approved coverage.", True)
+        return {"release_id": release_id, "data": {
+            "definition": self._definition(definition),
+            "period": self._annual_period(year, definition[7]),
+            "coverage": self._coverage(coverage_rows[0]),
+            "geometry": {"geo_version": geo_version, "format": "geojson",
+                         "url": (f"/v1/geographies/{geo_version}/features?level=municipality"
+                                 f"&simplification=low&territory_ids={pilot_ids[0]}"
+                                 f"&territory_ids={pilot_ids[1]}"),
+                         "sha256": geometry_sha, "join_key": "territory_id", "level": "municipality"},
+            "cells": cells}}
 
     @staticmethod
     def _observation(row, observation_id=None, coverage=None):

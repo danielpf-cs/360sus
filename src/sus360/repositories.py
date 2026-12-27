@@ -243,3 +243,60 @@ class ServingRepository:
                 ORDER BY o.ibge7""",
                 (release_id, indicator_id, method_version, year, category_code,
                  territorial_role, scope, level)).fetchall()
+
+    def list_geography_versions(self):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT geo_version,source_version,manifest_sha256,attribution,
+                license_uri,approved_at,feature_count FROM serving.public_geography_versions
+                ORDER BY approved_at DESC,geo_version""").fetchall()
+
+    def geography_capability_available(self) -> bool:
+        """Check relation presence without hiding connection/permission errors."""
+        with self.pool.connection() as conn:
+            row = conn.execute("""SELECT to_regclass('serving.public_geography_versions') IS NOT NULL
+                AND to_regclass('serving.public_territory_geometries') IS NOT NULL""").fetchone()
+            return bool(row and row[0])
+
+    def get_geography_version(self, geo_version: str):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT geo_version,source_version,manifest_sha256,attribution,
+                license_uri,approved_at,feature_count FROM serving.public_geography_versions
+                WHERE geo_version=%s""", (geo_version,)).fetchone()
+
+    def list_geography_territories(self, geo_version: str, level: str, parent_id: str | None):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT geo_version,territory_id,territory_level,parent_id,
+                territory_name,source_sha256,feature_sha256 FROM serving.public_territory_geometries
+                WHERE geo_version=%s AND territory_level=%s AND (%s::text IS NULL OR parent_id=%s)
+                ORDER BY territory_id""", (geo_version, level, parent_id, parent_id)).fetchall()
+
+    def list_geography_features(self, geo_version: str, level: str, parent_id: str | None,
+                                simplification: str, territory_ids: list[str] | None = None):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT territory_id,territory_level,parent_id,territory_name,
+                ST_AsGeoJSON(CASE %s::text WHEN 'original' THEN geom WHEN 'low' THEN geom_low
+                    WHEN 'medium' THEN geom_medium ELSE geom_high END,9,0) AS geojson
+                FROM serving.public_territory_geometries
+                WHERE geo_version=%s AND territory_level=%s AND (%s::text IS NULL OR parent_id=%s)
+                  AND (%s::text[] IS NULL OR territory_id=ANY(%s::text[]))
+                ORDER BY territory_id""",
+                (simplification, geo_version, level, parent_id, parent_id,
+                 territory_ids, territory_ids)).fetchall()
+
+    def list_map_observations(self, release_id: UUID, indicator_id: str, method_version: str,
+                              year: int, category_code: str, territorial_role: str,
+                              scope: str, level: str):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT o.observation_id,o.release_id,o.ibge7,o.year,o.indicator_id,
+                o.territorial_role,o.category_code,o.method_version,o.value,o.numerator,o.denominator,
+                o.value_status,o.reason_code,o.reference_date,o.unit,o.temporal_basis,o.evidence
+                FROM serving.public_observation_detail o
+                JOIN serving.public_territories t
+                  ON t.release_id=o.release_id AND t.territory_id=o.ibge7
+                JOIN serving.public_release_coverage c
+                  ON c.release_id=o.release_id AND c.indicator_id=o.indicator_id AND c.year=o.year
+                WHERE o.release_id=%s AND o.indicator_id=%s AND o.method_version=%s AND o.year=%s
+                  AND o.category_code=%s AND o.territorial_role=%s AND c.scope=%s AND t.level=%s
+                ORDER BY o.ibge7""",
+                (release_id, indicator_id, method_version, year, category_code,
+                 territorial_role, scope, level)).fetchall()

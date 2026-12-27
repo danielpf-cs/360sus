@@ -42,7 +42,7 @@ def require(condition, code):
 def migration_plan(*, postgis: bool = False) -> list[str]:
     return (["001_serving.sql"] + (["002_postgis.sql"] if postgis else [])
             + ["002a_api_observation_reference_date.sql", "003_api_public_views.sql",
-               "004_approval_and_catalog.sql"])
+               "004_approval_and_catalog.sql"] + (["005_geospatial.sql"] if postgis else []))
 
 
 def migrate(dsn: str, *, postgis: bool = False) -> list[str]:

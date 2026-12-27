@@ -27,7 +27,7 @@ class MigrationPlanTests(unittest.TestCase):
             "003_api_public_views.sql", "004_approval_and_catalog.sql"])
         self.assertEqual(migration_plan(postgis=True), [
             "001_serving.sql", "002_postgis.sql", "002a_api_observation_reference_date.sql",
-            "003_api_public_views.sql", "004_approval_and_catalog.sql"])
+            "003_api_public_views.sql", "004_approval_and_catalog.sql", "005_geospatial.sql"])
 
 
 def fixture(root, revision="a", invalid=False):
@@ -124,6 +124,7 @@ class ServingIntegrationTests(unittest.TestCase):
         from sus360.serving import migrate
         self.assertIn("001_serving.sql",self.applied)
         self.assertEqual(migrate(self.dsn,postgis=False),[])
+
 
     def test_api_migration_runs_on_fresh_database_without_postgis(self):
         import psycopg
@@ -416,7 +417,7 @@ class ServingIntegrationTests(unittest.TestCase):
     def test_postgis_geometry_scaffold(self):
         import psycopg
         from sus360.serving import migrate
-        self.assertEqual(migrate(self.dsn, postgis=True), ["002_postgis.sql"])
+        self.assertEqual(migrate(self.dsn, postgis=True), ["002_postgis.sql", "005_geospatial.sql"])
         with psycopg.connect(self.dsn) as conn:
             self.assertTrue(conn.execute("SELECT postgis_version()").fetchone()[0])
             self.assertEqual(conn.execute("SELECT count(*) FROM internal_metadata.territory_geometry").fetchone()[0],0)
@@ -427,6 +428,161 @@ class ServingIntegrationTests(unittest.TestCase):
                 ST_GeomFromText('MULTIPOLYGON(((-1 -1,0 -1,0 0,-1 -1)))',4674))""")
             self.assertEqual(conn.execute("SELECT ST_SRID(geom) FROM internal_metadata.territory_geometry WHERE geometry_version='fixture'").fetchone()[0],4674)
             conn.rollback()
+
+
+@unittest.skipUnless(find_spec("psycopg") and os.environ.get("SUS360_GEO_TEST_DSN"),
+                     "set SUS360_GEO_TEST_DSN to a fresh disposable PostGIS database")
+class GeographyPostGISIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import psycopg
+        from sus360.serving import migrate
+        cls.dsn = os.environ["SUS360_GEO_TEST_DSN"]
+        with psycopg.connect(cls.dsn) as conn:
+            if conn.execute("SELECT count(*) FROM pg_namespace WHERE nspname IN ('internal_metadata','serving')").fetchone()[0]:
+                raise RuntimeError("SUS360_GEO_TEST_DSN must point at a fresh disposable database")
+        cls.applied = migrate(cls.dsn, postgis=True)
+
+    def test_geospatial_migration_is_idempotent_and_public_reader_cannot_see_candidates(self):
+        import psycopg
+        from psycopg.errors import InsufficientPrivilege
+        from sus360.serving import migrate
+        self.assertIn("005_geospatial.sql", self.applied)
+        self.assertEqual(migrate(self.dsn, postgis=True), [])
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("SET LOCAL ROLE sus360_api_reader")
+            self.assertEqual(conn.execute("SELECT count(*) FROM serving.public_geography_versions").fetchone()[0], 0)
+            with self.assertRaises(InsufficientPrivilege):
+                conn.execute("SELECT count(*) FROM internal_metadata.geo_candidates").fetchone()
+            conn.rollback()
+            conn.execute("SET LOCAL ROLE sus360_geo_loader")
+            self.assertEqual(conn.execute("SELECT count(*) FROM internal_metadata.geo_candidates").fetchone()[0], 0)
+            with self.assertRaises(InsufficientPrivilege):
+                conn.execute("SELECT count(*) FROM serving.territory_geometries").fetchone()
+
+    def test_new_geospatial_relations_are_version_keyed_and_have_spatial_indexes(self):
+        import psycopg
+        with psycopg.connect(self.dsn) as conn:
+            columns = {row[0] for row in conn.execute("""SELECT column_name
+                FROM information_schema.columns WHERE table_schema='serving'
+                AND table_name='territory_geometries'""").fetchall()}
+            self.assertTrue({"geo_version", "territory_id", "geom", "geom_low", "geom_medium", "geom_high"} <= columns)
+            indexes = {row[0] for row in conn.execute("""SELECT indexname FROM pg_indexes
+                WHERE schemaname='serving' AND tablename='territory_geometries'""").fetchall()}
+            self.assertIn("territory_geometries_geom_gist", indexes)
+
+    def test_postgis_candidate_rejects_null_parent_in_hierarchy_constraint(self):
+        import psycopg
+        from psycopg.errors import CheckViolation
+        from psycopg.types.json import Jsonb
+        with psycopg.connect(self.dsn) as conn:
+            conn.execute("SET LOCAL ROLE sus360_geo_loader")
+            conn.execute("""INSERT INTO internal_metadata.geo_candidates
+                (candidate_id,geo_version,source_version,manifest_sha256,manifest,feature_count)
+                VALUES (%s,%s,'2024',%s,%s,1)""",
+                ("b" * 64, "ibge-mmd-2024-bbbbbbbbbbbbbbbb", "a" * 64, Jsonb({"fixture": True})))
+            with self.assertRaises(CheckViolation):
+                conn.execute("""INSERT INTO internal_metadata.geo_candidate_geometries
+                    (candidate_id,geo_version,territory_id,territory_level,parent_id,territory_name,
+                     source_sha256,feature_sha256,geom,geom_low,geom_medium,geom_high)
+                    VALUES (%s,%s,'52','state',NULL,'fixture',%s,%s,
+                    ST_Multi(ST_SetSRID(ST_GeomFromText('POLYGON((0 0,1 0,0 1,0 0))'),4326)),
+                    ST_Multi(ST_SetSRID(ST_GeomFromText('POLYGON((0 0,1 0,0 1,0 0))'),4326)),
+                    ST_Multi(ST_SetSRID(ST_GeomFromText('POLYGON((0 0,1 0,0 1,0 0))'),4326)),
+                    ST_Multi(ST_SetSRID(ST_GeomFromText('POLYGON((0 0,1 0,0 1,0 0))'),4326)))""",
+                    ("b" * 64, "ibge-mmd-2024-bbbbbbbbbbbbbbbb", "c" * 64, "d" * 64))
+            conn.rollback()
+
+    @unittest.skipUnless(find_spec("geopandas") and find_spec("pyogrio")
+                         and find_spec("pyproj") and find_spec("shapely")
+                         and find_spec("httpx2"),
+                         "install the test and geospatial extras for the Bronze-to-GeoJSON integration")
+    def test_synthetic_shapefile_silver_private_postgis_approval_api_geojson(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from io import BytesIO
+        from unittest.mock import patch
+        import geopandas as gpd
+        from shapely.geometry import Polygon
+        from fastapi.testclient import TestClient
+        import psycopg
+        from sus360 import geospatial
+        from sus360.bronze import digest
+        from sus360.geospatial import build_candidate, load_candidate, approve_candidate
+
+        def archive_for(kind, frame, temp_root):
+            from zipfile import ZipFile
+            source = geospatial.SOURCES[kind]
+            shp_path = temp_root / source["shapefile"]
+            frame.to_file(shp_path, driver="ESRI Shapefile", engine="pyogrio", encoding="UTF-8")
+            content = BytesIO()
+            with ZipFile(content, "w") as archive:
+                for path in sorted(temp_root.glob(shp_path.stem + ".*")):
+                    archive.write(path, path.name)
+            return content.getvalue()
+
+        polygon = Polygon([(-50, -20), (-49.99, -20), (-50, -19.99), (-50, -20)])
+        state_rows = gpd.GeoDataFrame(
+            {"CD_UF": ["31", "52"], "NM_UF": ["Minas Fixture", "Goiás Fixture"]},
+            geometry=[polygon, polygon], crs="EPSG:4674")
+        municipality_rows = gpd.GeoDataFrame(
+            {"CD_MUN": ["3170206", "5208707"], "NM_MUN": ["Uberlândia Fixture", "Goiânia Fixture"],
+             "CD_UF": ["31", "52"]}, geometry=[polygon, polygon], crs="EPSG:4674")
+        country_rows = gpd.GeoDataFrame({"fixture": ["Brasil"]}, geometry=[polygon], crs="EPSG:4674")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(geospatial, "EXPECTED_COUNTS",
+                              {"country": 1, "state": 2, "municipality": 2}), \
+                 patch.object(geospatial, "STATE_CODES", frozenset({"31", "52"})):
+                for kind, frame in (("country", country_rows), ("state", state_rows),
+                                    ("municipality", municipality_rows)):
+                    archive_root = root / f"zip-{kind}"
+                    archive_root.mkdir()
+                    payload = archive_for(kind, frame, archive_root)
+                    geospatial.persist_bronze_archive(
+                        root / "bronze", kind, payload, "2026-12-27T00:00:00+00:00")
+                manifest = build_candidate(root / "bronze", root / "silver")
+                with psycopg.connect(self.dsn) as conn:
+                    self.assertFalse(conn.execute("""SELECT has_table_privilege(
+                        'sus360_geo_loader','internal_metadata.geo_candidates','UPDATE')""").fetchone()[0])
+                    self.assertFalse(conn.execute("""SELECT has_table_privilege(
+                        'sus360_geo_loader','internal_metadata.geo_candidate_geometries','UPDATE')""").fetchone()[0])
+                candidate_folder = root / "silver" / manifest["candidate_id"]
+                load_failures = []
+                sequential_id = None
+                try:
+                    sequential_id = load_candidate(self.dsn, candidate_folder)
+                except Exception as exc:
+                    load_failures.append(f"sequential load: {type(exc).__name__}: {exc}")
+                with ThreadPoolExecutor(max_workers=2) as workers:
+                    try:
+                        loaded_ids = list(workers.map(
+                            lambda _: load_candidate(self.dsn, candidate_folder), range(2)))
+                    except Exception as exc:
+                        loaded_ids = []
+                        load_failures.append(f"concurrent load: {type(exc).__name__}: {exc}")
+                if load_failures:
+                    self.fail("PostGIS candidate load diagnostics:\n" + "\n".join(load_failures))
+                self.assertEqual(sequential_id, manifest["candidate_id"])
+                self.assertEqual(loaded_ids, [manifest["candidate_id"]] * 2)
+                approved = approve_candidate(
+                    self.dsn, loaded_ids[0], "Synthetic integration approval evidence for fixture.",
+                    "synthetic-test")
+            self.assertEqual(approved["geo_version"], manifest["geo_version"])
+            with patch.dict(os.environ, {"SUS360_DATABASE_URL": self.dsn}):
+                from sus360.api import app
+                with TestClient(app, raise_server_exceptions=False) as client:
+                    response = client.get(
+                        f"/v1/geographies/{manifest['geo_version']}/features",
+                        params={"level": "municipality", "simplification": "low",
+                                "territory_ids": ["3170206", "5208707"]})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers["content-type"], "application/geo+json")
+            body = response.content
+            self.assertEqual(digest(body), response.headers["etag"].removeprefix('W/"').removesuffix('"'))
+            payload = json.loads(body)
+            self.assertEqual({feature["id"] for feature in payload["features"]},
+                             {"3170206", "5208707"})
 
 
 if __name__ == "__main__":

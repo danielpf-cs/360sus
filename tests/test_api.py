@@ -6,6 +6,7 @@ from pathlib import Path
 from importlib.util import find_spec
 import unittest
 from threading import Event, Thread
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 from unittest.mock import patch
 
@@ -19,11 +20,12 @@ HTTP_TESTCLIENT_AVAILABLE = find_spec("httpx2") is not None
 
 
 RID = UUID("00000000-0000-4000-8000-000000000001")
+GEO_VERSION = "ibge-mmd-2024-0123456789abcdef"
 
 
 class FakeRepository:
     def __init__(self):
-        self.releases = [(RID, datetime(2026, 1, 2, tzinfo=timezone.utc), "g1", "1",
+        self.releases = [(RID, datetime(2026, 1, 2, tzinfo=timezone.utc), GEO_VERSION, "1",
                           "a" * 64, date(2024, 1, 1), date(2025, 1, 1), True)]
         self.calls = []
         self.territories = {
@@ -83,6 +85,12 @@ class FakeRepository:
 
     def list_ranking_observations(self, *args):
         return self.ranking_rows
+
+    def get_geography_version(self, geo_version):
+        return None
+
+    def geography_capability_available(self):
+        return True
 
     def has_release(self, release_id):
         return release_id == RID
@@ -784,6 +792,172 @@ class ApiServiceTests(unittest.TestCase):
                 category_code="all", territorial_role=None, scope_id="two_municipality_pilot",
                 level="municipality")
         self.assertEqual(caught.exception.code, "SCOPE_NOT_FOUND")
+
+    def test_no_postgis_keeps_m24_map_409_but_marks_geography_routes_unavailable(self):
+        self.repo.geography_capability_available = lambda: False
+        self.repo.get_geography_version = lambda _: self.fail("must not query a missing PostGIS view")
+        kwargs = dict(release_id=RID, indicator_id="I07", method_version=None, year=2024,
+                      period_kind="year", month=None, bimester=None, category_code="all",
+                      territorial_role=None, scope_id="two_municipality_pilot", level="municipality")
+        with self.assertRaises(ApiProblem) as caught:
+            self.service.get_map(**kwargs)
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "GEOMETRY_UNAVAILABLE"))
+        geography_routes = [self.service.list_geography_versions,
+                            lambda: self.service.list_geography_territories(GEO_VERSION, "state", "BR"),
+                            lambda: self.service.geography_feature_collection(
+                                GEO_VERSION, "state", "BR", "low")]
+        for route in geography_routes:
+            with self.subTest(route=route), self.assertRaises(ApiProblem) as caught:
+                route()
+            self.assertEqual((caught.exception.status, caught.exception.code),
+                             (503, "GEOGRAPHY_CAPABILITY_UNAVAILABLE"))
+
+    def test_postgis_capability_probe_does_not_convert_database_errors_to_absence(self):
+        from sus360.database import DatabaseUnavailable
+        self.repo.geography_capability_available = lambda: (_ for _ in ()).throw(DatabaseUnavailable())
+        with self.assertRaises(DatabaseUnavailable):
+            self.service.list_geography_versions()
+
+    def test_approved_geography_features_are_version_scoped_and_hash_stable(self):
+        self.repo.get_geography_version = lambda version: (
+            (version, "2024", "a" * 64, "IBGE", "https://ibge.gov.br/license",
+             datetime(2026, 1, 1, tzinfo=timezone.utc), 1) if version == "ibge-mmd-2024-0123456789abcdef" else None)
+        self.repo.list_geography_features = lambda version, level, parent, lod, territory_ids=None: [
+            ("52", "state", "BR", "Goiás", '{"type":"MultiPolygon","coordinates":[]}')]
+        body1, sha1, ids1 = self.service.geography_feature_collection(GEO_VERSION, "state", "BR", "low")
+        body2, sha2, ids2 = self.service.geography_feature_collection(GEO_VERSION, "state", "BR", "low")
+        self.assertEqual(body1, body2)
+        self.assertEqual(sha1, sha2)
+        self.assertEqual(ids1, ids2)
+        self.assertIn(b'"territory_id":"52"', body1)
+        with self.assertRaises(ApiProblem) as caught:
+            self.service.geography_feature_collection("ibge-mmd-2024-deadbeefdeadbeef", "state", "BR", "low")
+        self.assertEqual((caught.exception.status, caught.exception.code), (404, "GEOGRAPHY_VERSION_NOT_FOUND"))
+
+    def test_empty_geography_feature_query_is_404_instead_of_empty_feature_collection(self):
+        self.repo.get_geography_version = lambda version: (
+            (version, "2024", "a" * 64, "IBGE", "https://ibge.gov.br/license",
+             datetime(2026, 1, 1, tzinfo=timezone.utc), 5573) if version == GEO_VERSION else None)
+        self.repo.list_geography_features = lambda *args: []
+        with self.assertRaises(ApiProblem) as caught:
+            self.service.geography_feature_collection(GEO_VERSION, "municipality", "52", "low")
+        self.assertEqual((caught.exception.status, caught.exception.code),
+                         (404, "GEOGRAPHY_FEATURES_NOT_FOUND"))
+
+    def test_map_links_exact_approved_geography_and_keeps_only_pilot_observations(self):
+        from uuid import UUID
+        self.repo.get_geography_version = lambda version: (
+            (version, "2024", "a" * 64, "IBGE", "https://ibge.gov.br/license",
+             datetime(2026, 1, 1, tzinfo=timezone.utc), 5573) if version == GEO_VERSION else None)
+        feature_queries = []
+        self.repo.list_geography_features = lambda *args: feature_queries.append(args) or [
+            ("5208707", "municipality", "52", "Synthetic Goiânia",
+             '{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[0,1],[0,0]]]]}'),
+            ("3170206", "municipality", "31", "Synthetic Uberlândia",
+             '{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[0,1],[0,0]]]]}')]
+        rows = [self._approved_row("5208707", "0"), self._approved_row("3170206", "12.5")]
+        def map_rows(release_id, indicator_id, *args):
+            observations = [self._approved_row("5208707", "0", indicator=indicator_id),
+                            self._approved_row("3170206", "12.5", indicator=indicator_id)]
+            return [(UUID(int=i + 1), *row) for i, row in enumerate(observations)]
+        self.repo.list_map_observations = map_rows
+        result = self.service.get_map(
+            release_id=RID, indicator_id="I07", method_version=None, year=2024,
+            period_kind="year", month=None, bimester=None, category_code="all",
+            territorial_role=None, scope_id="two_municipality_pilot", level="municipality")
+        self.assertEqual(result["data"]["geometry"]["geo_version"], GEO_VERSION)
+        self.assertEqual(result["data"]["geometry"]["level"], "municipality")
+        self.assertEqual([cell["territory_id"] for cell in result["data"]["cells"]],
+                         ["5208707", "3170206"])
+        self.assertEqual(result["data"]["cells"][0]["value"], "0")
+        self.assertEqual(feature_queries[0][-1], ["3170206", "5208707"])
+        self.service.get_map(release_id=RID, indicator_id="I06", method_version=None, year=2024,
+            period_kind="year", month=None, bimester=None, category_code="all",
+            territorial_role=None, scope_id="two_municipality_pilot", level="municipality")
+        self.assertEqual(len(feature_queries), 1, "switching indicator reuses the immutable pilot geometry response")
+        from sus360.api import get_geography_features
+        from types import SimpleNamespace
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(service=self.service)))
+        response = get_geography_features(request, GEO_VERSION, "municipality", None, "low",
+                                          ["3170206", "5208707"], None)
+        self.assertEqual(__import__("hashlib").sha256(response.body).hexdigest(),
+                         result["data"]["geometry"]["sha256"])
+
+        self.service._pilot_geography_cache.clear()
+        self.repo.list_geography_features = lambda *args: [
+            ("5208707", "municipality", "52", "Synthetic Goiânia",
+             '{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[0,1],[0,0]]]]}')]
+        with self.assertRaises(ApiProblem) as caught:
+            self.service.get_map(release_id=RID, indicator_id="I07", method_version=None, year=2024,
+                period_kind="year", month=None, bimester=None, category_code="all",
+                territorial_role=None, scope_id="two_municipality_pilot", level="municipality")
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "GEOMETRY_UNAVAILABLE"))
+
+        with self.assertRaises(ApiProblem) as caught:
+            self.service.get_map(
+                release_id=RID, indicator_id="I07", method_version=None, year=2024,
+                period_kind="year", month=None, bimester=None, category_code="all",
+                territorial_role=None, scope_id="BR", level="municipality")
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "SCOPE_NOT_APPROVED"))
+
+        self.repo.get_geography_version = lambda version: None
+        with self.assertRaises(ApiProblem) as caught:
+            self.service.get_map(
+                release_id=RID, indicator_id="I07", method_version=None, year=2024,
+                period_kind="year", month=None, bimester=None, category_code="all",
+                territorial_role=None, scope_id="two_municipality_pilot", level="municipality")
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "GEOMETRY_UNAVAILABLE"))
+
+    def test_geography_http_etag_cache_and_hierarchy_validation(self):
+        from types import SimpleNamespace
+        from sus360.api import get_geography_features, list_geography_territories
+
+        version = "ibge-mmd-2024-0123456789abcdef"
+        self.repo.get_geography_version = lambda value: (
+            (value, "2024", "a" * 64, "IBGE", "https://ibge.gov.br/license",
+             datetime(2026, 1, 1, tzinfo=timezone.utc), 1) if value == version else None)
+        self.repo.list_geography_features = lambda *args: [
+            ("52", "state", "BR", "Goiás", '{"type":"MultiPolygon","coordinates":[]}')]
+        app.state.service = self.service
+
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(service=self.service)))
+        response = get_geography_features(request, version, "state", "BR", "low", None, None)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.media_type, "application/geo+json")
+        self.assertEqual(response.headers["cache-control"], "public, max-age=31536000, immutable")
+        self.assertTrue(response.headers["etag"].startswith('W/"'))
+        cached = get_geography_features(request, version, "state", "BR", "low", None,
+                                        response.headers["etag"])
+        self.assertEqual(cached.status_code, 304)
+        with self.assertRaises(ApiProblem) as caught:
+            list_geography_territories(request, version, "state", "31")
+        self.assertEqual(caught.exception.status, 422)
+        with self.assertRaises(ApiProblem) as caught:
+            list_geography_territories(request, version, "municipality", "BR")
+        self.assertEqual(caught.exception.status, 422)
+
+    def test_pilot_geography_lru_is_safe_under_concurrent_access(self):
+        versions = [f"ibge-mmd-2024-{index:016x}" for index in range(1, 13)]
+        self.repo.get_geography_version = lambda version: (
+            (version, "2024", "a" * 64, "fixture", "https://example.invalid/license",
+             datetime(2026, 1, 1, tzinfo=timezone.utc), 2) if version in versions else None)
+        self.repo.list_geography_features = lambda *args: [
+            ("5208707", "municipality", "52", "Goiânia",
+             '{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[0,1],[0,0]]]]}'),
+            ("3170206", "municipality", "31", "Uberlândia",
+             '{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[0,1],[0,0]]]]}')]
+
+        def read(version):
+            return self.service.geography_feature_collection(
+                version, "municipality", None, "low", ["5208707", "3170206"])
+
+        work = [versions[index % len(versions)] for index in range(240)]
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(read, work))
+        self.assertTrue(all(result == results[0] for result in results))
+        with self.service._pilot_geography_cache_lock:
+            self.assertLessEqual(len(self.service._pilot_geography_cache), 8)
+            self.assertEqual(len(set(self.service._pilot_geography_cache)), 8)
 
 
 if __name__ == "__main__":

@@ -280,5 +280,33 @@ class Map(StrictModel):
     data: MapData
 
 
+class GeographyVersion(StrictModel):
+    geo_version: str
+    source_version: str
+    manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    attribution: str
+    license_uri: str = Field(pattern=r"^https://")
+    approved_at: datetime
+    feature_count: int = Field(ge=1)
+
+
+class GeographyVersionList(StrictModel):
+    data: list[GeographyVersion]
+
+
+class GeographyTerritory(StrictModel):
+    id: str
+    level: Literal["country", "state", "municipality"]
+    parent_id: str | None
+    name: str
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    feature_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class GeographyTerritoryList(StrictModel):
+    geo_version: str
+    data: list[GeographyTerritory]
+
+
 def decimal_string(value: Decimal | None) -> str | None:
     return None if value is None else format(value, "f")

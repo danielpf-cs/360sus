@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import FastAPI, Path, Query, Request
+from fastapi import FastAPI, Path, Query, Request, Response, Header
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import StringConstraints
 
 from .database import DatabaseUnavailable, ReadPool
@@ -17,7 +19,8 @@ from .repositories import ServingRepository
 from .schemas import (DefinitionDetail, DefinitionList, Health, ObservationDetail,
                       ObservationList, Problem, ReleaseDetail, ReleaseList,
                       SourceList, TerritoryDetail, TerritoryList, Profile,
-                      Comparison, Ranking, Map)
+                      Comparison, Ranking, Map, GeographyVersionList,
+                      GeographyTerritoryList)
 from .services import ServingService
 
 
@@ -32,6 +35,11 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="360SUS API", version="0.2.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+class GeoJSONResponse(Response):
+    media_type = "application/geo+json"
 PROBLEM = lambda *codes: {code: {"model": Problem, "content": {"application/problem+json": {}}}
                           for code in codes}
 
@@ -266,3 +274,64 @@ def get_map_values(
         year=year, period_kind=period_kind, month=month, bimester=bimester,
         category_code=category_code, territorial_role=territorial_role, scope_id=scope_id,
         level=level)
+
+
+@app.get("/v1/geographies", response_model=GeographyVersionList,
+         responses=PROBLEM(503, 500))
+def list_geographies(request: Request):
+    return service(request).list_geography_versions()
+
+
+@app.get("/v1/geographies/{geo_version}/territories", response_model=GeographyTerritoryList,
+         responses=PROBLEM(404, 422, 503, 500))
+def list_geography_territories(
+    request: Request,
+    geo_version: str = Path(..., pattern=r"^ibge-mmd-2024-[0-9a-f]{16}$"),
+    level: str = Query(..., pattern=r"^(country|state|municipality)$"),
+    parent_id: str | None = Query(None, pattern=r"^(BR|[0-9]{2})$"),
+):
+    if ((level == "country" and parent_id is not None)
+            or (level == "state" and parent_id not in (None, "BR"))
+            or (level == "municipality" and parent_id == "BR")):
+        raise ApiProblem(422, "GEOGRAPHY_HIERARCHY_FILTER_INVALID", "Invalid hierarchy filter",
+                         "The parent filter does not match the requested geography level.")
+    return service(request).list_geography_territories(geo_version, level, parent_id)
+
+
+@app.get("/v1/geographies/{geo_version}/features", response_class=GeoJSONResponse, responses={
+    200: {"description": "Versioned GeoJSON FeatureCollection",
+          "content": {"application/geo+json": {"schema": {"type": "object"}}},
+          "headers": {"ETag": {"schema": {"type": "string"}},
+                      "Cache-Control": {"schema": {"type": "string"}}}},
+    304: {"description": "The immutable representation matches If-None-Match",
+          "headers": {"ETag": {"schema": {"type": "string"}},
+                      "Cache-Control": {"schema": {"type": "string"}}}},
+    **PROBLEM(404, 422, 503, 500)})
+def get_geography_features(
+    request: Request,
+    geo_version: str = Path(..., pattern=r"^ibge-mmd-2024-[0-9a-f]{16}$"),
+    level: str = Query(..., pattern=r"^(country|state|municipality)$"),
+    parent_id: str | None = Query(None, pattern=r"^(BR|[0-9]{2})$"),
+    simplification: str = Query("low", pattern=r"^(original|low|medium|high)$"),
+    territory_ids: list[str] | None = Query(None, min_length=1, max_length=100),
+    if_none_match: str | None = Header(None, alias="If-None-Match"),
+):
+    if ((level == "country" and parent_id is not None)
+            or (level == "state" and parent_id not in (None, "BR"))
+            or (level == "municipality" and parent_id == "BR")):
+        raise ApiProblem(422, "GEOGRAPHY_HIERARCHY_FILTER_INVALID", "Invalid hierarchy filter",
+                         "The parent filter does not match the requested geography level.")
+    if (territory_ids is not None
+            and (len(set(territory_ids)) != len(territory_ids)
+                 or any(not re.fullmatch(r"(?:BR|[0-9]{2}|[0-9]{7})", item) for item in territory_ids))):
+        raise ApiProblem(422, "GEOGRAPHY_TERRITORY_FILTER_INVALID", "Invalid territory filter",
+                         "Territory IDs must be distinct valid geography codes.")
+    body, sha, _ = service(request).geography_feature_collection(
+        geo_version, level, parent_id, simplification, territory_ids)
+    etag = f'W/"{sha}"'
+    headers = {"ETag": etag, "Cache-Control": "public, max-age=31536000, immutable"}
+    if if_none_match:
+        candidates = {item.strip() for item in if_none_match.split(",")}
+        if "*" in candidates or etag in candidates or f'"{sha}"' in candidates:
+            return Response(status_code=304, headers=headers)
+    return GeoJSONResponse(content=body, headers=headers)

@@ -35,9 +35,9 @@ uvicorn sus360.api:app --host 127.0.0.1 --port 8000
 
 O pool aceita no máximo quatro conexões, força `SET ROLE sus360_api_reader`, abre transações somente leitura e aplica timeout padrão de 2 s para comandos, até 3 s esperando uma conexão livre e até 3 s na abertura de uma conexão nova. A espera por vaga e a abertura têm orçamentos separados. Ajustes: `SUS360_API_POOL_MAX`, `SUS360_API_CONNECT_TIMEOUT`, `SUS360_API_STATEMENT_TIMEOUT_MS` e `SUS360_API_POOL_ACQUIRE_TIMEOUT`. Configure o mesmo `SUS360_API_CURSOR_SECRET` em todos os processos para reutilizar cursores entre instâncias.
 
-Rotas implementadas incluem readiness, releases, observações e catálogo versionado (M2.3), além do perfil territorial, comparações, rankings e mapas (M2.4). A API consulta somente views públicas de `serving`; não tem acesso ao schema `internal_metadata`. Readiness responde 503 quando o banco está indisponível ou não há release aprovado.
+Rotas implementadas incluem readiness, releases, observações e catálogo versionado (M2.3), perfil territorial, comparações, rankings e mapas (M2.4), e navegação/GeoJSON geográfico versionado (M2.5). A API consulta somente views públicas de `serving`; não tem acesso ao schema `internal_metadata`. Readiness responde 503 quando o banco está indisponível ou não há release aprovado.
 
-As consultas analíticas usam um `release_id` aprovado fixo e respeitam o recorte municipal de 2024. Comparações exigem a mesma metodologia; ranking só usa scopes presentes em `release_coverage` e não afirma cobertura nacional. As observações continuam anuais. O mapa retorna 409 `GEOMETRY_UNAVAILABLE` até que exista geometria homologada e vinculada ao release; não usa fallback. Detalhes em [API M2.4](docs/api-runtime-m2.4.md) e no [plano M2.4](docs/implementation-plan-m2.4.md). Swagger em `/docs`; o contrato planejado está em `docs/openapi-v0.1.json`.
+As consultas analíticas usam um `release_id` aprovado fixo e respeitam o recorte municipal de 2024. Comparações exigem a mesma metodologia; ranking só usa scopes presentes em `release_coverage` e não afirma cobertura nacional. A navegação geográfica é separada da cobertura dos indicadores. `/v1/maps` só associa uma edição de fronteiras quando a `geo_version` do release coincide com uma versão geográfica aprovada; sem correspondência, retorna 409 `GEOMETRY_UNAVAILABLE` sem fallback. Veja [API M2.4](docs/api-runtime-m2.4.md), [API runtime M2.5](docs/api-runtime-m2.5.md), [arquitetura geoespacial](docs/geospatial-architecture.md) e [plano M2.5](docs/implementation-plan-m2.5.md). Swagger em `/docs`; o contrato planejado está em `docs/openapi-v0.1.json`.
 
 Execute a suite com:
 
@@ -63,6 +63,9 @@ O estado do benchmark e as limitações deste ambiente estão em `docs/api-runti
 - [Modelo de dados](docs/data-modeling-v0.1.md)
 - [API Design](docs/api-design-v0.1.md)
 - [OpenAPI planejado](docs/openapi-v0.1.json)
+- [Plano M2.5](docs/implementation-plan-m2.5.md)
+- [API runtime M2.5](docs/api-runtime-m2.5.md)
+- [Arquitetura geoespacial](docs/geospatial-architecture.md)
 
 A stack alvo (Polars, DuckDB, dbt, Dagster, PostgreSQL/PostGIS, Next.js) será incorporada por marcos. A primeira etapa utiliza Python stdlib para validar dados e FastAPI para o contrato inicial; nenhum serviço pago contratado.
 
