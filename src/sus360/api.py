@@ -4,7 +4,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
@@ -12,7 +12,9 @@ from fastapi.responses import JSONResponse
 from .database import DatabaseUnavailable, ReadPool
 from .exceptions import ApiProblem, problem_response
 from .repositories import ServingRepository
-from .schemas import Health, ObservationList, Problem, ReleaseDetail, ReleaseList
+from .schemas import (DefinitionDetail, DefinitionList, Health, ObservationDetail,
+                      ObservationList, Problem, ReleaseDetail, ReleaseList,
+                      SourceList, TerritoryDetail, TerritoryList)
 from .services import ServingService
 
 
@@ -128,3 +130,54 @@ def list_observations(
         category_code=category_code, territorial_role=territorial_role,
         period_kind=period_kind, limit=limit, cursor=cursor,
     )
+
+
+@app.get("/v1/territories", response_model=TerritoryList, responses=PROBLEM(404, 422, 503, 500))
+def list_territories(
+    request: Request,
+    release_id: UUID,
+    search: str | None = Query(None, max_length=100),
+    level: str | None = Query(None,
+        pattern=r"^(municipality|state|country|federal_district|district)$"),
+    parent_id: str | None = Query(None, pattern=r"^[A-Z0-9_-]{1,32}$"),
+    limit: int = Query(50, ge=1, le=200),
+    cursor: str | None = Query(None, max_length=2048),
+):
+    return service(request).list_territories(
+        release_id=release_id, search=search, level=level, parent_id=parent_id,
+        limit=limit, cursor=cursor)
+
+
+@app.get("/v1/territories/{territory_id}", response_model=TerritoryDetail,
+         responses=PROBLEM(404, 422, 503, 500))
+def get_territory(request: Request, release_id: UUID,
+                  territory_id: str = Path(..., pattern=r"^[A-Z0-9_-]{1,32}$")):
+    return service(request).get_territory(release_id, territory_id)
+
+
+@app.get("/v1/indicators", response_model=DefinitionList, responses=PROBLEM(404, 422, 503, 500))
+def list_indicators(request: Request, release_id: UUID,
+                    limit: int = Query(50, ge=1, le=200),
+                    cursor: str | None = Query(None, max_length=2048)):
+    return service(request).list_indicators(release_id=release_id, limit=limit, cursor=cursor)
+
+
+@app.get("/v1/indicators/{indicator_id}", response_model=DefinitionDetail,
+         responses=PROBLEM(404, 409, 422, 503, 500))
+def get_indicator(request: Request, release_id: UUID,
+                  indicator_id: str = Path(..., pattern=r"^I(?:0[1-9]|10)$"),
+                  method_version: str | None = Query(None, max_length=100)):
+    return service(request).get_indicator(release_id, indicator_id, method_version)
+
+
+@app.get("/v1/sources", response_model=SourceList, responses=PROBLEM(404, 422, 503, 500))
+def list_sources(request: Request, release_id: UUID,
+                 limit: int = Query(50, ge=1, le=200),
+                 cursor: str | None = Query(None, max_length=2048)):
+    return service(request).list_sources(release_id=release_id, limit=limit, cursor=cursor)
+
+
+@app.get("/v1/observations/{observation_id}", response_model=ObservationDetail,
+         responses=PROBLEM(404, 422, 503, 500))
+def get_observation(request: Request, release_id: UUID, observation_id: UUID):
+    return service(request).get_observation_detail(release_id, observation_id)

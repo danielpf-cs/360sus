@@ -47,6 +47,9 @@ class FakeRepository:
     def has_indicator(self, release_id, indicator_id):
         return indicator_id == "I07"
 
+    def indicator_approval_status(self, release_id, indicator_id, method_version=None):
+        return None
+
     def list_observations(self, *args):
         self.calls.append(("observations", args))
         return [(RID, "5208707", 2024, "I07", "service_location", "all", "m1",
@@ -134,6 +137,7 @@ class ApiServiceTests(unittest.TestCase):
             period_kind="year", limit=50, cursor=None)
         self.assertIsNone(result["data"][0]["value"])
         self.assertEqual(result["data"][0]["status"], "missing")
+        self.assertEqual(result["data"][0]["reason_code"], "SOURCE_MISSING")
         from sus360.schemas import Observation
         Observation.model_validate(result["data"][0])
 

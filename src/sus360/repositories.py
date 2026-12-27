@@ -70,3 +70,88 @@ class ServingRepository:
         params.append(limit + 1)
         with self.pool.connection() as conn:
             return conn.execute(sql, params).fetchall()
+
+    def indicator_approval_status(self, release_id: UUID, indicator_id: str,
+                                  method_version: str | None = None):
+        with self.pool.connection() as conn:
+            rows = conn.execute("""SELECT method_version,approval_status
+                FROM serving.public_indicators
+                WHERE release_id=%s AND indicator_id=%s""",
+                (release_id, indicator_id)).fetchall()
+            if not rows:
+                return None  # M2.2 legacy release: preserve observation-based behavior.
+            if method_version is not None:
+                for version, status in rows:
+                    if version == method_version:
+                        return status
+                return "unknown"
+            if any(status == "approved" for _, status in rows):
+                return "approved"
+            return "not_approved"
+
+    def _page(self, view: str, columns: str, order: str, release_id: UUID,
+              clauses: list[str], params: list, after, limit: int):
+        sql = f"SELECT {columns} FROM serving.{view} WHERE release_id=%s"
+        args = [release_id]
+        if clauses:
+            sql += " AND " + " AND ".join(clauses)
+            args.extend(params)
+        if after is not None:
+            sql += f" AND ({order}) > ({','.join(['%s'] * len(after))})"
+            args.extend(after)
+        sql += f" ORDER BY {order} LIMIT %s"
+        args.append(limit + 1)
+        with self.pool.connection() as conn:
+            return conn.execute(sql, args).fetchall()
+
+    def list_territories(self, release_id: UUID, *, level: str | None, parent_id: str | None,
+                         search: str | None, after, limit: int):
+        columns = ("territory_id,name,level,parent_id,ibge_code,geo_version,valid_from,valid_to")
+        clauses, params = [], []
+        if level is not None:
+            clauses.append("level=%s"); params.append(level)
+        if parent_id is not None:
+            clauses.append("parent_id=%s"); params.append(parent_id)
+        if search is not None:
+            escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append(r"name ILIKE %s ESCAPE '\'")
+            params.append("%" + escaped + "%")
+        return self._page("public_territories", columns, "territory_id",
+                          release_id, clauses, params, after, limit)
+
+    def get_territory(self, release_id: UUID, territory_id: str):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT territory_id,name,level,parent_id,ibge_code,
+                geo_version,valid_from,valid_to FROM serving.public_territories
+                WHERE release_id=%s AND territory_id=%s""", (release_id, territory_id)).fetchone()
+
+    def list_indicators(self, release_id: UUID, *, after, limit: int):
+        columns = ("indicator_id,method_version,title,description,unit,formula,period_kind,"
+                   "temporal_basis,territorial_role,aggregation_rule,categories,approval_status,limitations")
+        return self._page("public_indicators", columns, "indicator_id,method_version",
+                          release_id, [], [], after, limit)
+
+    def get_indicator(self, release_id: UUID, indicator_id: str, method_version: str | None):
+        sql = """SELECT indicator_id,method_version,title,description,unit,formula,period_kind,
+            temporal_basis,territorial_role,aggregation_rule,categories,approval_status,limitations
+            FROM serving.public_indicators WHERE release_id=%s AND indicator_id=%s"""
+        params = [release_id, indicator_id]
+        if method_version is not None:
+            sql += " AND method_version=%s"
+            params.append(method_version)
+        sql += " ORDER BY approval_status,method_version DESC LIMIT 1"
+        with self.pool.connection() as conn:
+            return conn.execute(sql, params).fetchone()
+
+    def list_sources(self, release_id: UUID, *, after, limit: int):
+        columns = ("source_id,agency,dataset,url,attribution,terms_status,license,latest_approved_snapshot")
+        return self._page("public_sources", columns, "source_id",
+                          release_id, [], [], after, limit)
+
+    def get_observation_detail(self, release_id: UUID, observation_id: UUID):
+        with self.pool.connection() as conn:
+            return conn.execute("""SELECT observation_id,release_id,ibge7,year,indicator_id,
+                territorial_role,category_code,method_version,value,numerator,denominator,
+                value_status,reason_code,reference_date,unit,temporal_basis,evidence
+                FROM serving.public_observation_detail WHERE release_id=%s AND observation_id=%s""",
+                (release_id, observation_id)).fetchone()

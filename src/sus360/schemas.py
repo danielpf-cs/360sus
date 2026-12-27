@@ -125,5 +125,81 @@ class ObservationList(StrictModel):
     page: Page
 
 
+class ObservationDetail(StrictModel):
+    release_id: UUID
+    data: Observation
+
+
+class Territory(StrictModel):
+    id: str = Field(pattern=r"^[A-Z0-9_-]{1,32}$")
+    name: str
+    level: Literal["municipality", "state", "country", "federal_district", "district"]
+    parent_id: str | None = Field(pattern=r"^[A-Z0-9_-]{1,32}$")
+    ibge_code: str | None = Field(pattern=r"^[0-9]{7}$")
+    geo_version: str
+    valid_from: date
+    valid_to: date | None
+
+
+class TerritoryList(StrictModel):
+    release_id: UUID
+    data: list[Territory]
+    page: Page
+
+
+class TerritoryDetail(StrictModel):
+    release_id: UUID
+    data: Territory
+
+
+class Category(StrictModel):
+    code: str
+    label: str
+
+
+class Definition(StrictModel):
+    id: str = Field(pattern=r"^I(?:0[1-9]|10)$")
+    method_version: str
+    title: str
+    description: str
+    unit: str
+    formula: str
+    period_kind: Literal["year", "month", "bimester"]
+    temporal_basis: str
+    territorial_role: Literal["resident", "service_location", "declaring_entity", "neutral"]
+    aggregation_rule: str
+    categories: list[Category]
+    approval_status: Literal["approved", "not_approved"]
+    limitations: list[str]
+
+
+class DefinitionList(StrictModel):
+    release_id: UUID
+    data: list[Definition]
+    page: Page
+
+
+class DefinitionDetail(StrictModel):
+    release_id: UUID
+    data: Definition
+
+
+class Source(StrictModel):
+    id: str = Field(pattern=r"^[A-Z0-9_-]{1,32}$")
+    agency: str
+    dataset: str
+    url: str = Field(pattern=r"^https?://")
+    attribution: str
+    terms_status: Literal["approved", "pending", "restricted"]
+    license: str | None
+    latest_approved_snapshot: UUID | None
+
+
+class SourceList(StrictModel):
+    release_id: UUID
+    data: list[Source]
+    page: Page
+
+
 def decimal_string(value: Decimal | None) -> str | None:
     return None if value is None else format(value, "f")

@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from .exceptions import ApiProblem
 from .repositories import ServingRepository
-from .schemas import Evidence
+from .schemas import Definition, Evidence, Source, Territory
 
 
 class ServingService:
@@ -104,9 +104,17 @@ class ServingService:
         if release is None:
             raise ApiProblem(404, "RELEASE_NOT_FOUND", "Not found", "Approved release was not found.")
         self._release(release)
+        method_status = self.repo.indicator_approval_status(
+            release_id, indicator_id, method_version)
+        if method_status == "not_approved":
+            raise ApiProblem(409, "INDICATOR_NOT_APPROVED", "Indicator not approved",
+                             "The indicator has no approved values in this release.")
+        if method_status == "unknown":
+            raise ApiProblem(404, "INDICATOR_METHOD_VERSION_NOT_FOUND", "Not found",
+                             "Indicator method version was not found in this release.")
         if not self.repo.has_territory(release_id, territory_id):
             raise ApiProblem(404, "TERRITORY_NOT_FOUND", "Not found", "Territory was not found in this release.")
-        if not self.repo.has_indicator(release_id, indicator_id):
+        if method_status is None and not self.repo.has_indicator(release_id, indicator_id):
             raise ApiProblem(404, "INDICATOR_NOT_FOUND", "Not found", "Indicator was not found in this release.")
         filters = {"release_id": str(release_id), "territory_id": territory_id,
                    "indicator_id": indicator_id, "year_from": year_from, "year_to": year_to,
@@ -132,8 +140,119 @@ class ServingService:
                                                  None if method_version is not None else last[6]])
         return {"release_id": release_id, "data": data, "page": {"next_cursor": next_cursor, "limit": limit}}
 
+    def _approved_release(self, release_id: UUID):
+        row = self.repo.get_release(release_id)
+        if row is None:
+            raise ApiProblem(404, "RELEASE_NOT_FOUND", "Not found", "Approved release was not found.")
+        self._release(row)
+        return release_id
+
     @staticmethod
-    def _observation(row):
+    def _territory(row):
+        (territory_id, name, level, parent_id, ibge_code, geo_version,
+         valid_from, valid_to) = row
+        try:
+            return Territory.model_validate({
+                "id": territory_id, "name": name, "level": level, "parent_id": parent_id,
+                "ibge_code": ibge_code, "geo_version": geo_version,
+                "valid_from": valid_from, "valid_to": valid_to}).model_dump(mode="json")
+        except ValidationError:
+            raise ApiProblem(503, "APPROVED_CATALOG_METADATA_INVALID", "Service unavailable",
+                             "Approved catalog metadata is invalid.", True) from None
+
+    @staticmethod
+    def _definition(row):
+        (indicator_id, method_version, title, description, unit, formula, period_kind,
+         temporal_basis, territorial_role, aggregation_rule, categories,
+         approval_status, limitations) = row
+        try:
+            return Definition.model_validate({
+                "id": indicator_id, "method_version": method_version, "title": title,
+                "description": description, "unit": unit, "formula": formula,
+                "period_kind": period_kind, "temporal_basis": temporal_basis,
+                "territorial_role": territorial_role, "aggregation_rule": aggregation_rule,
+                "categories": categories or [], "approval_status": approval_status,
+                "limitations": limitations or []}).model_dump(mode="json")
+        except ValidationError:
+            raise ApiProblem(503, "APPROVED_CATALOG_METADATA_INVALID", "Service unavailable",
+                             "Approved catalog metadata is invalid.", True) from None
+
+    def list_territories(self, *, release_id, level, parent_id, search, limit, cursor):
+        self._approved_release(release_id)
+        filters = {"release_id": str(release_id), "level": level, "parent_id": parent_id,
+                   "search": search, "limit": limit}
+        position = self._decode_cursor(cursor, "territories", filters)
+        after = None if position is None else (position[0],)
+        rows = self.repo.list_territories(release_id, level=level, parent_id=parent_id,
+                                          search=search, after=after, limit=limit)
+        more = len(rows) > limit
+        rows = rows[:limit]
+        data = [self._territory(row) for row in rows]
+        next_cursor = (self._encode_cursor("territories", filters, [rows[-1][0]])
+                       if more and rows else None)
+        return {"release_id": release_id, "data": data, "page": {"next_cursor": next_cursor, "limit": limit}}
+
+    def get_territory(self, release_id: UUID, territory_id: str):
+        self._approved_release(release_id)
+        row = self.repo.get_territory(release_id, territory_id)
+        if row is None:
+            raise ApiProblem(404, "TERRITORY_NOT_FOUND", "Not found", "Territory was not found in this release.")
+        return {"release_id": release_id, "data": self._territory(row)}
+
+    def list_indicators(self, *, release_id, limit, cursor):
+        self._approved_release(release_id)
+        filters = {"release_id": str(release_id), "limit": limit}
+        position = self._decode_cursor(cursor, "indicators", filters)
+        after = None if position is None else (position[0], position[1])
+        rows = self.repo.list_indicators(release_id, after=after, limit=limit)
+        more = len(rows) > limit
+        rows = rows[:limit]
+        data = [self._definition(row) for row in rows]
+        next_cursor = (self._encode_cursor("indicators", filters, [rows[-1][0], rows[-1][1]])
+                       if more and rows else None)
+        return {"release_id": release_id, "data": data, "page": {"next_cursor": next_cursor, "limit": limit}}
+
+    def get_indicator(self, release_id: UUID, indicator_id: str, method_version: str | None):
+        self._approved_release(release_id)
+        row = self.repo.get_indicator(release_id, indicator_id, method_version)
+        if row is None:
+            raise ApiProblem(404, "INDICATOR_NOT_FOUND", "Not found", "Indicator was not found in this release.")
+        if row[11] != "approved":
+            raise ApiProblem(409, "INDICATOR_NOT_APPROVED", "Indicator not approved",
+                             "The indicator has no approved definition in this release.")
+        return {"release_id": release_id, "data": self._definition(row)}
+
+    def list_sources(self, *, release_id, limit, cursor):
+        self._approved_release(release_id)
+        filters = {"release_id": str(release_id), "limit": limit}
+        position = self._decode_cursor(cursor, "sources", filters)
+        after = None if position is None else (position[0],)
+        rows = self.repo.list_sources(release_id, after=after, limit=limit)
+        more = len(rows) > limit
+        rows = rows[:limit]
+        data = [{"id": row[0], "agency": row[1], "dataset": row[2], "url": row[3],
+                 "attribution": row[4], "terms_status": row[5], "license": row[6],
+                 "latest_approved_snapshot": None if row[7] is None else str(row[7])}
+                for row in rows]
+        try:
+            data = [Source.model_validate(item).model_dump(mode="json") for item in data]
+        except ValidationError:
+            raise ApiProblem(503, "APPROVED_CATALOG_METADATA_INVALID", "Service unavailable",
+                             "Approved catalog metadata is invalid.", True) from None
+        next_cursor = (self._encode_cursor("sources", filters, [rows[-1][0]])
+                       if more and rows else None)
+        return {"release_id": release_id, "data": data, "page": {"next_cursor": next_cursor, "limit": limit}}
+
+    def get_observation_detail(self, release_id: UUID, observation_id: UUID):
+        self._approved_release(release_id)
+        row = self.repo.get_observation_detail(release_id, observation_id)
+        if row is None:
+            raise ApiProblem(404, "OBSERVATION_NOT_FOUND", "Not found",
+                             "Approved observation was not found in this release.")
+        return {"release_id": release_id, "data": self._observation(row[1:], observation_id=row[0])}
+
+    @staticmethod
+    def _observation(row, observation_id=None):
         (release_id, territory_id, year, indicator_id, territorial_role, category_code,
          method_version, value, numerator, denominator, status, reason_code,
          reference_date, unit, temporal_basis, evidence) = row
@@ -151,7 +270,9 @@ class ServingService:
         except (ValidationError, TypeError):
             raise ApiProblem(503, "APPROVED_EVIDENCE_INVALID", "Service unavailable",
                              "Approved observation metadata is invalid.", True) from None
-        return {"id": str(uuid5(NAMESPACE_URL, ":".join(map(str, [release_id,territory_id,year,indicator_id,territorial_role,category_code,method_version])))),
+        stable_id = (str(observation_id) if observation_id is not None else
+                     str(uuid5(NAMESPACE_URL, ":".join(map(str, [release_id,territory_id,year,indicator_id,territorial_role,category_code,method_version])))))
+        return {"id": stable_id,
                 "territory_id": territory_id, "indicator_id": indicator_id,
                 "method_version": method_version,
                 "period": {"kind": "year", "start": date(year, 1, 1),
