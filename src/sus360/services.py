@@ -107,9 +107,13 @@ class ServingService:
                              "Approved geography version was not found.")
         return self._geography_version(row)
 
-    def list_geography_territories(self, geo_version: str, level: str, parent_id: str | None):
+    def list_geography_territories(self, geo_version: str, level: str, parent_id: str | None,
+                                   search: str | None = None, limit: int | None = None):
         self._approved_geography(geo_version)
-        rows = self.repo.list_geography_territories(geo_version, level, parent_id)
+        if search is not None:
+            escaped = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            search = f"%{escaped}%"
+        rows = self.repo.list_geography_territories(geo_version, level, parent_id, search, limit)
         return {"geo_version": geo_version, "data": [
             {"id": row[1], "level": row[2], "parent_id": row[3], "name": row[4],
              "source_sha256": row[5], "feature_sha256": row[6]} for row in rows]}

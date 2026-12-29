@@ -1,15 +1,38 @@
 # 360SUS
 
+## Interface web M3.1
+
+O frontend interativo fica em [`frontend/`](frontend/README.md) e usa Next.js, TypeScript, MapLibre GL JS, Tailwind CSS e TanStack Query. Para desenvolvimento local, inicie a API conforme [runbook](docs/runbooks/development.md), depois execute `cd frontend && npm install && npm run dev`; abra `http://127.0.0.1:3000`. O Next encaminha `/api/backend/*` à API local (`SUS360_BACKEND_URL`, padrão `http://127.0.0.1:8000`).
+
+Na entrada, a interface pede apenas as geometrias de estados. Municípios são buscados ao abrir um estado. Navegação geográfica usa `geo_version`; dados temáticos usam release aprovado e exigem correspondência exata entre release e versão geométrica. O indicador publicado pelo piloto cobre apenas Goiânia e Uberlândia; não há agregação estadual/nacional e células sem observação não são zero. Consulte [arquitetura M3.1](docs/frontend-m3.1-architecture.md) e [validação M3.1](docs/frontend-m3.1-validation.md).
+
+
+Verificações do frontend:
+
+```bash
+cd frontend
+npm test
+npm run lint
+npm run build
+```
+
+Não foi possível medir FPS, tamanho transferido ou latência de interação sem uma sessão de navegador com release e geografia aprovados. Os comandos de medição manual e condições de registro estão em [validação M3.1](docs/frontend-m3.1-validation.md).
+
 Projeto independente de portfólio de inteligência sobre dados públicos do SUS. Primeira entrega: pipeline de candidatos experimentais do recorte IBGE + CNES 2024.
 
 ## Executar localmente
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e '.[test,gold,orchestration]'
-python -m unittest discover -s tests -b
+make setup
+make test
+make dev
 ```
+
+M2.6 padroniza a operação com Make. `make setup` instala os extras de teste, Gold, Dagster e geoespacial e cria `.env` local com valores aleatórios quando ele ainda não existe. `make dev` inicia PostgreSQL/PostGIS persistente e API local; `make dev-down` para os containers e preserva o volume de desenvolvimento. Veja os runbooks de [testes](docs/runbooks/testing.md), [desenvolvimento](docs/runbooks/development.md) e [solução de problemas](docs/runbooks/troubleshooting.md).
+
+Os testes de integração usam containers independentes, portas loopback temporárias e DSNs criados pelo runner. Variáveis `SUS360_*` herdadas do shell são removidas dos processos de teste. Os recursos são identificados por uma etiqueta exclusiva e a limpeza só para containers com a etiqueta correspondente àquela execução. O benchmark geoespacial usa apenas fixtures sintéticas e grava resultados em `.local/benchmarks/`.
+
+Comandos principais: `make help`, `make check`, `make test-unit`, `make test-integration`, `make test-geospatial`, `make test` e `make benchmark-geo`.
 
 Para usar os arquivos minimizados do Data Discovery (não incluídos no repositório, por condições de reutilização ainda pendentes):
 
@@ -39,23 +62,21 @@ Rotas implementadas incluem readiness, releases, observações e catálogo versi
 
 As consultas analíticas usam um `release_id` aprovado fixo e respeitam o recorte municipal de 2024. Comparações exigem a mesma metodologia; ranking só usa scopes presentes em `release_coverage` e não afirma cobertura nacional. A navegação geográfica é separada da cobertura dos indicadores. `/v1/maps` só associa uma edição de fronteiras quando a `geo_version` do release coincide com uma versão geográfica aprovada; sem correspondência, retorna 409 `GEOMETRY_UNAVAILABLE` sem fallback. Veja [API M2.4](docs/api-runtime-m2.4.md), [API runtime M2.5](docs/api-runtime-m2.5.md), [arquitetura geoespacial](docs/geospatial-architecture.md) e [plano M2.5](docs/implementation-plan-m2.5.md). Swagger em `/docs`; o contrato planejado está em `docs/openapi-v0.1.json`.
 
-Execute a suite com:
+Para executar somente testes unitários sem subir bancos:
 
 ```bash
-python -m unittest discover -s tests -b
+make test-unit
 ```
 
-Os testes PostgreSQL de integração só executam quando `SUS360_TEST_DSN` aponta para um banco descartável vazio. Usam release e observação sintéticos e removem os registros ao final; nunca aprovam dados reais.
+Os testes PostgreSQL/PostGIS completos são iniciados por `make test-integration` e `make test-geospatial`. Esses targets ignoram DSNs existentes e não usam o banco principal.
 
-Benchmark contra uma API em execução:
+Para benchmark geoespacial reproduzível, use o target que prepara API e PostGIS descartáveis:
 
 ```bash
-python scripts/benchmark_api.py --requests 100 \
-  --release-id UUID_APROVADO --territory-id 5208707 --indicator-id I07 \
-  --year 2024 --data-volume 'descrever volume sintético usado'
+make benchmark-geo
 ```
 
-O estado do benchmark e as limitações deste ambiente estão em `docs/api-runtime-m2.2.md`.
+O benchmark mede 200 requisições por endpoint, concorrência 4, valida SHA-256 e joins e grava JSON e log em `.local/`. O benchmark analítico M2.2 continua disponível como `scripts/benchmark_api.py` quando for necessário consultar uma API iniciada separadamente.
 
 ## Documentação
 

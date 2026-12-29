@@ -289,13 +289,22 @@ def list_geography_territories(
     geo_version: str = Path(..., pattern=r"^ibge-mmd-2024-[0-9a-f]{16}$"),
     level: str = Query(..., pattern=r"^(country|state|municipality)$"),
     parent_id: str | None = Query(None, pattern=r"^(BR|[0-9]{2})$"),
+    search: str | None = Query(None, min_length=2, max_length=100),
+    limit: int | None = Query(None, ge=1, le=50),
 ):
     if ((level == "country" and parent_id is not None)
             or (level == "state" and parent_id not in (None, "BR"))
             or (level == "municipality" and parent_id == "BR")):
         raise ApiProblem(422, "GEOGRAPHY_HIERARCHY_FILTER_INVALID", "Invalid hierarchy filter",
                          "The parent filter does not match the requested geography level.")
-    return service(request).list_geography_territories(geo_version, level, parent_id)
+    if search is not None:
+        search = search.strip()
+        if len(search) < 2:
+            raise ApiProblem(422, "GEOGRAPHY_SEARCH_INVALID", "Invalid geography search",
+                             "Search text must contain at least two non-space characters.")
+    if search is not None and limit is None:
+        limit = 20
+    return service(request).list_geography_territories(geo_version, level, parent_id, search, limit)
 
 
 @app.get("/v1/geographies/{geo_version}/features", response_class=GeoJSONResponse, responses={

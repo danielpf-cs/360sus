@@ -932,6 +932,28 @@ class ApiServiceTests(unittest.TestCase):
         with self.assertRaises(ApiProblem) as caught:
             list_geography_territories(request, version, "state", "31")
         self.assertEqual(caught.exception.status, 422)
+
+    def test_national_geography_search_is_literal_bounded_and_keeps_version_scope(self):
+        from types import SimpleNamespace
+        from sus360.api import list_geography_territories
+
+        version = "ibge-mmd-2024-0123456789abcdef"
+        self.repo.get_geography_version = lambda value: (
+            (value, "2024", "a" * 64, "IBGE", "https://ibge.gov.br/license",
+             datetime(2026, 1, 1, tzinfo=timezone.utc), 5573) if value == version else None)
+        calls = []
+        self.repo.list_geography_territories = lambda *args: calls.append(args) or [
+            (version, "5208707", "municipality", "52", "Goiânia", "b" * 64, "c" * 64)]
+        self.service.list_geography_territories(version, "municipality", None, "Goi_%", 10)
+        self.assertEqual(calls[-1], (version, "municipality", None, r"%Goi\_\%%", 10))
+
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(service=self.service)))
+        result = list_geography_territories(request, version, "municipality", None, "Goiânia", None)
+        self.assertEqual(result["data"][0]["id"], "5208707")
+        self.assertEqual(calls[-1], (version, "municipality", None, "%Goiânia%", 20))
+        with self.assertRaises(ApiProblem) as caught:
+            list_geography_territories(request, version, "municipality", None, "  ", 10)
+        self.assertEqual((caught.exception.status, caught.exception.code), (422, "GEOGRAPHY_SEARCH_INVALID"))
         with self.assertRaises(ApiProblem) as caught:
             list_geography_territories(request, version, "municipality", "BR")
         self.assertEqual(caught.exception.status, 422)

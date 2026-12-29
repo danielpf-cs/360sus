@@ -263,12 +263,17 @@ class ServingRepository:
                 license_uri,approved_at,feature_count FROM serving.public_geography_versions
                 WHERE geo_version=%s""", (geo_version,)).fetchone()
 
-    def list_geography_territories(self, geo_version: str, level: str, parent_id: str | None):
+    def list_geography_territories(self, geo_version: str, level: str, parent_id: str | None,
+                                   search: str | None = None, limit: int | None = None):
         with self.pool.connection() as conn:
             return conn.execute("""SELECT geo_version,territory_id,territory_level,parent_id,
                 territory_name,source_sha256,feature_sha256 FROM serving.public_territory_geometries
                 WHERE geo_version=%s AND territory_level=%s AND (%s::text IS NULL OR parent_id=%s)
-                ORDER BY territory_id""", (geo_version, level, parent_id, parent_id)).fetchall()
+                  AND (%s::text IS NULL OR
+                    translate(lower(territory_name),'áàâãäåéèêëíìîïóòôõöúùûüç','aaaaaaeeeeiiiiooooouuuuc')
+                    ILIKE translate(lower(%s),'áàâãäåéèêëíìîïóòôõöúùûüç','aaaaaaeeeeiiiiooooouuuuc') ESCAPE E'\\\\')
+                ORDER BY territory_name,territory_id LIMIT %s::integer""",
+                (geo_version, level, parent_id, parent_id, search, search, limit)).fetchall()
 
     def list_geography_features(self, geo_version: str, level: str, parent_id: str | None,
                                 simplification: str, territory_ids: list[str] | None = None):
