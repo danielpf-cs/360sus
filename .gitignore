@@ -225,3 +225,10 @@ __marimo__/
 # Private pilot data and candidate releases
 .local/
 data/
+frontend/node_modules/
+frontend/.next/
+frontend/coverage/
+frontend/public/maplibre-gl-worker.mjs
+!frontend/src/lib/
+!frontend/src/lib/**
+*.tsbuildinfo
