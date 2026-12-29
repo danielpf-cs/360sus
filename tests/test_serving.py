@@ -29,6 +29,44 @@ class MigrationPlanTests(unittest.TestCase):
             "001_serving.sql", "002_postgis.sql", "002a_api_observation_reference_date.sql",
             "003_api_public_views.sql", "004_approval_and_catalog.sql", "005_geospatial.sql"])
 
+    def test_database_exception_diagnostic_excludes_dsn_and_raw_error_text(self):
+        import psycopg
+        from sus360.serving import sanitized_database_error
+
+        exc = psycopg.OperationalError(
+            "postgresql://postgres:must-not-log@127.0.0.1:54321/sus360_disposable password=hidden")
+        exc.__cause__ = ConnectionRefusedError("postgresql://postgres:another-secret@localhost/db")
+        diagnostic = sanitized_database_error(exc)
+        self.assertIn("OperationalError", diagnostic)
+        self.assertIn("cause=ConnectionRefusedError", diagnostic)
+        self.assertNotIn("postgresql://", diagnostic)
+        self.assertNotIn("must-not-log", diagnostic)
+        self.assertNotIn("another-secret", diagnostic)
+
+    def test_migration_cli_prints_sanitized_operational_error(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        import sys
+        from unittest.mock import patch
+        import psycopg
+        import sus360.serving as serving
+
+        error = psycopg.OperationalError(
+            "postgresql://postgres:must-not-log@127.0.0.1:54321/sus360_disposable")
+        error.__cause__ = ConnectionRefusedError("connection failed")
+        stderr = StringIO()
+        with patch.object(sys, "argv", ["serving", "migrate", "--postgis"]), \
+                patch.dict("os.environ", {"SUS360_DATABASE_URL":
+                                           "postgresql://postgres:also-secret@127.0.0.1:54321/sus360_disposable"}), \
+                patch.object(serving, "migrate", side_effect=error), redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                serving.main()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("OperationalError", stderr.getvalue())
+        self.assertIn("cause=ConnectionRefusedError", stderr.getvalue())
+        self.assertNotIn("must-not-log", stderr.getvalue())
+        self.assertNotIn("also-secret", stderr.getvalue())
+
 
 def fixture(root, revision="a", invalid=False):
     identity = {"transform_version": "gold-pilot-v1", "silver_bundle_id": "a"*64, "fixture_revision": revision}

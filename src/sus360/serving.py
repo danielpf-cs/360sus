@@ -39,6 +39,20 @@ def require(condition, code):
         raise ServingError(code)
 
 
+def sanitized_database_error(exc: psycopg.Error) -> str:
+    """Return useful database failure classes without echoing DSNs or messages."""
+    parts = [type(exc).__name__]
+    sqlstate = getattr(exc, "sqlstate", None)
+    if isinstance(sqlstate, str) and len(sqlstate) == 5 and all(char in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" for char in sqlstate):
+        category = "connection" if sqlstate.startswith("08") else (
+            "authentication" if sqlstate.startswith("28") else "database")
+        parts.extend((f"category={category}", f"sqlstate={sqlstate}"))
+    cause = exc.__cause__
+    if cause is not None:
+        parts.append(f"cause={type(cause).__name__}")
+    return " ".join(parts)
+
+
 def migration_plan(*, postgis: bool = False) -> list[str]:
     return (["001_serving.sql"] + (["002_postgis.sql"] if postgis else [])
             + ["002a_api_observation_reference_date.sql", "003_api_public_views.sql",
@@ -183,6 +197,7 @@ def main():
         # imported only by the approve branch from migrate/load error handling.
         safe = (getattr(exc, "code", str(exc)) if isinstance(exc, ServingError) else
                 str(exc) if isinstance(exc, (GoldError, SilverError)) else
+                sanitized_database_error(exc) if isinstance(exc, psycopg.Error) else
                 type(exc).__name__)
         parser.exit(1, f"Serving failed: {safe}\n")
 

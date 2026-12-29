@@ -1,18 +1,51 @@
+name: 360sus-dev
+
 services:
   postgres:
     image: postgis/postgis:16-3.7
     environment:
       POSTGRES_DB: sus360
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${SUS360_POSTGRES_PASSWORD:?set SUS360_POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${SUS360_POSTGRES_PASSWORD:?run make setup to generate .env}
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:${SUS360_POSTGRES_PORT:-5433}:5432"
     volumes:
-      - sus360_pgdata:/var/lib/postgresql/data
+      - sus360_dev_pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d sus360"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PYTHONPATH: /app/src
+      SUS360_DATABASE_URL: postgresql://sus360_api:${SUS360_API_PASSWORD:?run make setup to generate .env}@postgres:5432/sus360
+      SUS360_API_CURSOR_SECRET: ${SUS360_API_CURSOR_SECRET:?run make setup to generate .env}
+      SUS360_API_POOL_MAX: ${SUS360_API_POOL_MAX:-4}
+      SUS360_API_CONNECT_TIMEOUT: ${SUS360_API_CONNECT_TIMEOUT:-3}
+      SUS360_API_STATEMENT_TIMEOUT_MS: ${SUS360_API_STATEMENT_TIMEOUT_MS:-2000}
+      SUS360_API_POOL_ACQUIRE_TIMEOUT: ${SUS360_API_POOL_ACQUIRE_TIMEOUT:-3}
+    ports:
+      - "127.0.0.1:${SUS360_API_PORT:-8000}:8000"
+    volumes:
+      - .:/app:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
 volumes:
-  sus360_pgdata:
+  sus360_dev_pgdata:
+    name: 360sus-dev-pgdata
