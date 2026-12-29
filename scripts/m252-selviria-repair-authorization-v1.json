@@ -1,0 +1,33 @@
+{
+  "action": "repair-invalid-geometry",
+  "authorization_version": "m25.2-selviria-repair-v1",
+  "authorized_by": "explicit user instruction for M2.5.2; candidate generation only",
+  "method": {
+    "geos_version": "3.14.1",
+    "keep_collapsed": true,
+    "method": "linework",
+    "name": "shapely.make_valid",
+    "shapely_version": "2.2.0"
+  },
+  "original_feature_sha256": "a861b257cb1ed1d9783a829e370d919960583050205a72f7ab8c2a024bda2398",
+  "proposal_sha256": "fa37ab8a9dcb294ab5fe3d6ebfd32e41a4f76203ea1e7a648bbefed98fe6f46c",
+  "repaired_geometry_fingerprint_1e9": "a85c5619990414064b1cefff411ad43a6525fba06328e2e0d99d1d0af60f2954",
+  "source_archive_sha256": "bb78a8dc60a8320231f6eda79a8c89f68f0e22f0d81608dc051ee505fc72a1e5",
+  "state_archive_sha256": "be61a1e11bf86b265098b5a0b02eb836237421ad73354b1f0892fb6be4598866",
+  "territorial_evidence": {
+    "audit_sha256": "1a2676d9a0947ea81390a8c1157c8e012b1ed722aa234f10561db965103510ca",
+    "candidate_id": "364f2f23c882288ba63157687d92ad77930386cfafd0b4639c1b9778b523eaca",
+    "contained_by_ms_state": true,
+    "cross_uf_neighbor_codes_checked": [
+      "3520442",
+      "3523008"
+    ],
+    "positive_area_overlaps": 0,
+    "same_uf_neighbors_checked": 78
+  },
+  "target": {
+    "ibge_code": "5007802",
+    "name": "Selvíria",
+    "uf_code": "50"
+  }
+}
